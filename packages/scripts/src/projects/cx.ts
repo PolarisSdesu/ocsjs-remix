@@ -1000,6 +1000,7 @@ export const CXProject = Project.create({
 						blocked_args = undefined;
 						state.jfk.retry_open = undefined;
 						state.jfk.current_win = win;
+						startCloseCheck();
 					}
 					this.methods.renderCurrentJobName();
 				};
@@ -1020,6 +1021,7 @@ export const CXProject = Project.create({
 							blocked_args = undefined;
 							state.jfk.retry_open = undefined;
 							state.jfk.current_win = result.win;
+							startCloseCheck();
 						} else {
 							$msgwc.warn('已取消自动学习，可手动点击课程继续。');
 						}
@@ -1057,29 +1059,51 @@ export const CXProject = Project.create({
 						blocked_args = undefined;
 						state.jfk.retry_open = undefined;
 						state.jfk.current_win = win;
+						// 学习窗口已打开，启动关闭检测（关闭命中后自动停止）
+						startCloseCheck();
 					}
 					this.methods.renderCurrentJobName();
 					return win;
 				};
 
-				setInterval(() => {
-					const win = state.jfk.current_win;
-					if (!win) {
+				/**
+				 * 学习窗口关闭检测（事件驱动）：
+				 * 仅在存在学习窗口时启动轮询，窗口关闭/无窗口后立即停止，避免 300ms 常驻定时器空转。
+				 * 启动点：window.open hook 打开学习窗口、retryOpen 成功、scheduleNext 调度跳转后。
+				 */
+				let closeCheckTimer: ReturnType<typeof setInterval> | undefined;
+				const stopCloseCheck = () => {
+					if (closeCheckTimer) {
+						clearInterval(closeCheckTimer);
+						closeCheckTimer = undefined;
+					}
+				};
+				const startCloseCheck = () => {
+					if (closeCheckTimer) {
 						return;
 					}
-					let closed = false;
-					try {
-						// 窗口跨域导航后 closed 属性依然可安全读取
-						closed = win.closed;
-					} catch {
-						// 窗口对象已失效（如 Firefox dead object），视为已关闭
-						closed = true;
-					}
-					if (closed) {
-						state.jfk.current_win = null;
-						this.methods.renderCurrentJobName();
-					}
-				}, 300);
+					closeCheckTimer = setInterval(() => {
+						const win = state.jfk.current_win;
+						if (!win) {
+							// 无学习窗口时无需继续检测，待下次打开窗口时再启动
+							stopCloseCheck();
+							return;
+						}
+						let closed = false;
+						try {
+							// 窗口跨域导航后 closed 属性依然可安全读取
+							closed = win.closed;
+						} catch {
+							// 窗口对象已失效（如 Firefox dead object），视为已关闭
+							closed = true;
+						}
+						if (closed) {
+							stopCloseCheck();
+							state.jfk.current_win = null;
+							this.methods.renderCurrentJobName();
+						}
+					}, 1000);
+				};
 
 				await waitForElement(() => this.methods.getCourseList()[0]);
 
@@ -1153,6 +1177,8 @@ export const CXProject = Project.create({
 						}
 						goNext()
 							.then((result) => {
+								// 跳转后启动关闭检测，覆盖未经过 window.open hook 的跳转路径
+								startCloseCheck();
 								this.methods.renderCurrentJobName();
 							})
 							.catch((err) => $msgwc.error({ content: String(err), duration: 0 }));
@@ -1223,6 +1249,9 @@ function workOrExam(
 	}
 
 	// 处理作业和考试题目的方法
+	// 标题提取结果缓存：同一题生命周期内 titleTransform 会被多次调用，避免重复 cloneNode(true)+全树遍历
+	// trimmed 记录是否做过"删除序号/题型"处理（仅首个 title 且多小题时），复用时需状态一致
+	const titleExtractCache = new WeakMap<HTMLElement, { text: string; images: string[]; trimmed: boolean }>();
 	const workOrExamQuestionTitleTransform = (
 		titles: (HTMLElement | undefined)[]
 	): { text: string; images: string[] } => {
@@ -1232,6 +1261,12 @@ function workOrExam(
 		const optimizationTitle = titles
 			.map((el, i) => {
 				if (el) {
+					const shouldTrim = i === 0;
+					const cached = titleExtractCache.get(el);
+					if (cached && cached.trimmed === shouldTrim) {
+						images.push(...cached.images);
+						return cached.text;
+					}
 					const titleCloneEl = el.cloneNode(true) as HTMLElement;
 					const childNodes = titleCloneEl.childNodes;
 					// 一般多小题题目只有第一个 title 存在题型文本
@@ -1243,6 +1278,7 @@ function workOrExam(
 					}
 					// 结构化遍历提取文本与图片 URL（不改造 DOM、不读 innerText）
 					const extracted = extractTextWithImages(titleCloneEl);
+					titleExtractCache.set(el, { ...extracted, trimmed: shouldTrim });
 					images.push(...extracted.images);
 					return extracted.text;
 				}
@@ -1694,7 +1730,8 @@ const CXAnalyses = {
 						Reflect.set(counter, id, 1);
 						res = true;
 					}
-					await $store.setTab('chapter_counter', counter);
+					// notify: false 避免 tab 级存储写入向所有 frame 广播刷新（高频写入场景）
+					await $store.setTab('chapter_counter', counter, { notify: false });
 					return res;
 				}
 			}
@@ -1902,6 +1939,9 @@ export async function study(opts: typeof CXProject.scripts.study.cfg) {
 
 	const searchedJobs: Job[] = [];
 
+	// 顶层知识卡片窗口：空闲期 MutationObserver 与 iframe load 监听均挂在该 document 上
+	const knowCardWin = $gm.unsafeWindow;
+
 	let searching = true;
 
 	let attachmentCount: number = $gm.unsafeWindow.attachments?.length || 0;
@@ -1915,6 +1955,53 @@ export async function study(opts: typeof CXProject.scripts.study.cfg) {
 		},
 		opts.jobSearchTimeOut ? parseInt(opts.jobSearchTimeOut.toFixed(0)) * 1000 : Math.min(wait_timeout, 10) * 1000
 	);
+
+	/**
+	 * 等待新 iframe 出现（事件驱动）：
+	 * - 顶层 document 挂 MutationObserver 监听新增 iframe
+	 * - 已有 iframe 的 load 事件（跨域嵌套 iframe 内容更新不会触发顶层 MO）
+	 * 命中或超时后 disconnect，避免常驻监听浪费 CPU
+	 * @returns 是否有新 iframe 迹象
+	 */
+	const waitForNewIframe = (timeoutMs: number) => {
+		return new Promise<boolean>((resolve) => {
+			let settled = false;
+			const frames: HTMLIFrameElement[] = [];
+			let observer: MutationObserver | undefined;
+
+			const stop = (found: boolean) => {
+				if (settled) {
+					return;
+				}
+				settled = true;
+				observer?.disconnect();
+				frames.forEach((frame) => frame.removeEventListener('load', onLoad));
+				clearTimeout(to);
+				resolve(found);
+			};
+
+			const onLoad = () => stop(true);
+
+			observer = new MutationObserver((mutations) => {
+				for (const mutation of mutations) {
+					for (const node of Array.from(mutation.addedNodes)) {
+						if (node.nodeName === 'IFRAME') {
+							stop(true);
+							return;
+						}
+					}
+				}
+			});
+			observer.observe(knowCardWin.document, { childList: true, subtree: true });
+
+			for (const frame of searchIFrame(knowCardWin.document)) {
+				frame.addEventListener('load', onLoad);
+				frames.push(frame);
+			}
+
+			const to = setTimeout(() => stop(false), timeoutMs);
+		});
+	};
 
 	/**
 	 * 递归运行任务点，一旦有新的任务点被检测到直接开始
@@ -1940,9 +2027,9 @@ export async function study(opts: typeof CXProject.scripts.study.cfg) {
 			await $.sleep(1000);
 			await runJobs();
 		}
-		// 或者正在搜索
+		// 或者正在搜索：空闲期不再每秒全量扫描 iframe，改为 MutationObserver/iframe load 事件唤醒，5s 轮询兜底
 		else if (searching) {
-			await $.sleep(1000);
+			await waitForNewIframe(5000);
 			await runJobs();
 		}
 	};
@@ -2329,8 +2416,13 @@ const JobRunner = {
 		fixedVideoProgress();
 
 		// 随机作答视频内题目
+		// 视频结束/出错（本任务结束）后停止循环，否则会以每 3s 一次的 DOM 查询无限递归泄漏
+		let quizLoopStopped = false;
 		if (setting.videoQuizStrategy === 'random') {
 			const loop = async () => {
+				if (quizLoopStopped) {
+					return;
+				}
 				const submitBtn = () => doc.querySelector<HTMLElement>('#videoquiz-submit');
 				if (submitBtn()) {
 					const list = Array.from(doc.querySelectorAll<HTMLElement>('.ans-videoquiz-opt label'));
@@ -2376,6 +2468,8 @@ const JobRunner = {
 					settled = true;
 					// 命中后立即结束观察，避免常驻监听浪费 CPU
 					reloadObserver.disconnect();
+					// 本任务即将结束，停止视频内答题循环
+					quizLoopStopped = true;
 					$console.error('检测到视频加载失败，即将跳过视频。');
 					$message.error('检测到视频加载失败，即将跳过视频。');
 					setTimeout(resolve, 3000);
@@ -2400,6 +2494,8 @@ const JobRunner = {
 
 			media.addEventListener('ended', () => {
 				media.removeEventListener('pause', playFunction);
+				// 本任务结束，停止视频内答题循环
+				quizLoopStopped = true;
 				$console.log('视频播放完毕');
 				reloadObserver.disconnect();
 				resolve();
@@ -2482,6 +2578,8 @@ const JobRunner = {
 		// 固定显示答题结果面板
 		CORSUtils.pinWorkPanel();
 
+		// 标题提取结果缓存：同一题生命周期内 titleTransform 会被多次调用，避免重复 cloneNode(true)+全树遍历
+		const chapterTitleExtractCache = new WeakMap<HTMLElement, { text: string; images: string[] }>();
 		const chapterTestTaskQuestionTitleTransform = (
 			titles: (HTMLElement | undefined)[]
 		): { text: string; images: string[] } => {
@@ -2491,6 +2589,12 @@ const JobRunner = {
 					.map((t) => {
 						if (!t) return '';
 
+						const cached = chapterTitleExtractCache.get(t);
+						if (cached) {
+							images.push(...cached.images);
+							return cached.text;
+						}
+
 						// 共用选项题优化
 						const commonEl = t.cloneNode(true) as HTMLElement;
 						commonEl.querySelectorAll('.drag-blank-fill').forEach((el) => {
@@ -2499,6 +2603,7 @@ const JobRunner = {
 
 						// 图片题优化
 						const extracted = extractTextWithImages(commonEl);
+						chapterTitleExtractCache.set(t, extracted);
 						images.push(...extracted.images);
 
 						return extracted.text;

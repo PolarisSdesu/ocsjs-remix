@@ -20,26 +20,47 @@ export async function waitForMedia(options?: {
 	filter?: (video: HTMLVideoElement | HTMLAudioElement) => boolean;
 }) {
 	const timeoutMs = options?.timeout ?? 3 * 60 * 1000;
+	const root = options?.root || document;
+	const selector = `${options?.videoSelector || 'video'},${options?.audioSelector || 'audio'}`;
 
 	const res = await new Promise<HTMLVideoElement | HTMLAudioElement>((resolve, reject) => {
 		// eslint-disable-next-line prefer-const
 		let timeoutId: ReturnType<typeof setTimeout> | undefined;
-		const interval = setInterval(() => {
-			const video = $qs<HTMLVideoElement | HTMLAudioElement>(
-				options?.root || document,
-				`${options?.videoSelector || 'video'},${options?.audioSelector || 'audio'}`
-			);
-			if (video && (!options?.filter || options.filter(video))) {
-				clearInterval(interval);
-				if (timeoutId !== undefined) {
-					clearTimeout(timeoutId);
-				}
-				resolve(video);
+		let observer: MutationObserver | undefined;
+
+		const cleanup = () => {
+			// 命中或超时后立即结束观察，避免常驻监听浪费 CPU
+			observer?.disconnect();
+			if (timeoutId !== undefined) {
+				clearTimeout(timeoutId);
 			}
-		}, 200);
+		};
+
+		const check = () => {
+			const video = $qs<HTMLVideoElement | HTMLAudioElement>(root, selector);
+			if (video && (!options?.filter || options.filter(video))) {
+				cleanup();
+				resolve(video);
+				return true;
+			}
+			return false;
+		};
+
+		// 立即检查一次（媒体可能已渲染完成）
+		if (!check()) {
+			// 视频由前端异步渲染，改用 MutationObserver 驱动检查代替 200ms 轮询；
+			// 同时监听 src 属性变化（动态设置 src 的媒体不会触发 childList 变更）
+			observer = new MutationObserver(() => check());
+			observer.observe(root, {
+				childList: true,
+				subtree: true,
+				attributes: true,
+				attributeFilter: ['src']
+			});
+		}
 
 		timeoutId = setTimeout(() => {
-			clearInterval(interval);
+			cleanup();
 			reject(new Error('视频/音频未找到，或者加载超时。'));
 		}, timeoutMs);
 	});
@@ -69,8 +90,49 @@ export function waitForElement(
 	selector: string | { (): HTMLElement | undefined | null },
 	opts?: { timeout_seconds?: number; check_period_ms?: number; timeout_message?: string }
 ) {
+	// 字符串选择器改用 MutationObserver 驱动检查，命中即 disconnect，避免常驻轮询
+	if (typeof selector === 'string') {
+		const { timeout_seconds, timeout_message } = opts ?? {};
+		return new Promise<HTMLElement>((resolve, reject) => {
+			let timeoutId: ReturnType<typeof setTimeout> | undefined;
+			let observer: MutationObserver | undefined;
+			let finished = false;
+
+			const cleanup = () => {
+				finished = true;
+				observer?.disconnect();
+				if (timeoutId) clearTimeout(timeoutId);
+			};
+
+			const check = () => {
+				if (finished) return true;
+				const el = $qs(selector);
+				if (el) {
+					cleanup();
+					resolve(el as HTMLElement);
+					return true;
+				}
+				return false;
+			};
+
+			// 立即检查一次（元素可能已存在）
+			if (!check()) {
+				observer = new MutationObserver(() => check());
+				observer.observe(document, { childList: true, subtree: true });
+			}
+
+			if (timeout_seconds != null) {
+				timeoutId = setTimeout(() => {
+					cleanup();
+					reject(new Error(timeout_message ?? `waitFor timeout ${timeout_seconds}s`));
+				}, timeout_seconds * 1000);
+			}
+		});
+	}
+
+	// 函数 predicate 无法对应 DOM 变更，保留轮询
 	return waitFor(() => {
-		return typeof selector === 'function' ? selector() : $qs(selector);
+		return selector();
 	}, opts);
 }
 
