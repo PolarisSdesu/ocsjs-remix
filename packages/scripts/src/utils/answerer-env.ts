@@ -58,6 +58,41 @@ const IMAGE_BASE64_CACHE_MAX = 200;
 const imageBase64Cache = new Map<string, string>();
 
 /**
+ * 最终上传用 dataURL（规范化 + 放大后的产物）缓存（LRU）。
+ * 同一张图片在重试/重新答题时无需重复走 规范化 + 尺寸检测 + 放大 流程。
+ * 双重上限：条数上限 + 字节总量上限（base64 dataURL 很大，防止内存膨胀）。
+ */
+const FINAL_IMAGE_CACHE_MAX = 200;
+const FINAL_IMAGE_CACHE_MAX_BYTES = 20 * 1024 * 1024;
+const finalImageCache = new Map<string, string>();
+let finalImageCacheBytes = 0;
+
+/** 读取最终图片缓存（命中后刷新为最新插入位置） */
+function getFinalImage(key: string): string | undefined {
+	const cached = finalImageCache.get(key);
+	if (cached) {
+		finalImageCache.delete(key);
+		finalImageCache.set(key, cached);
+	}
+	return cached;
+}
+
+/** 写入最终图片缓存，超过条数或字节总量上限时从头淘汰 */
+function setFinalImage(key: string, value: string) {
+	if (finalImageCache.has(key)) {
+		finalImageCacheBytes -= finalImageCache.get(key)!.length;
+		finalImageCache.delete(key);
+	}
+	finalImageCache.set(key, value);
+	finalImageCacheBytes += value.length;
+	while (finalImageCache.size > FINAL_IMAGE_CACHE_MAX || finalImageCacheBytes > FINAL_IMAGE_CACHE_MAX_BYTES) {
+		const oldest = finalImageCache.keys().next().value!;
+		finalImageCacheBytes -= finalImageCache.get(oldest)!.length;
+		finalImageCache.delete(oldest);
+	}
+}
+
+/**
  * 单张图片转换超时（毫秒）。
  * 图片加载 / GM 请求不回调（防盗链、网络挂起、跨域授权弹窗未处理）时，
  * 转换 Promise 永远不会结束，createImageSuggestion 的 Promise.all 会一直等待，
@@ -111,6 +146,36 @@ export function imageToBase64(source: string | HTMLImageElement): Promise<string
 	return convertImageToBase64(source);
 }
 
+/**
+ * 根据 URL 扩展名推断图片 mime。
+ * canvas 无法导出 gif/bmp/svg，且无法识别时默认 jpeg（照片压缩体积远小于 PNG）；
+ * 仅 png/webp 保留原格式（png 需无损，webp 支持有损导出）。
+ */
+function inferMimeFromUrl(url: string): string {
+	const ext = url.split(/[?#]/)[0].toLowerCase().match(/\.(png|jpe?g|webp|gif|bmp|svg)$/)?.[1];
+	switch (ext) {
+		case 'png':
+			return 'image/png';
+		case 'webp':
+			return 'image/webp';
+		default:
+			// jpeg / gif / bmp / svg / 未知 → jpeg（toDataURL 对不支持的 mime 会自动回退 png）
+			return 'image/jpeg';
+	}
+}
+
+/**
+ * 按指定 mime 导出 canvas 内容。
+ * jpeg/webp 使用 0.92 质量：原实现的 toDataURL('image/png') 会把 JPEG 照片
+ * 重编码为 PNG，体积放大 5-10 倍；保留原 mime 可显著减小上传体积。
+ */
+function canvasToDataUrl(canvas: HTMLCanvasElement, mime: string): string {
+	if (mime === 'image/jpeg' || mime === 'image/webp') {
+		return canvas.toDataURL(mime, 0.92);
+	}
+	return canvas.toDataURL(mime);
+}
+
 /** 实际的图片转 base64 实现（不经过缓存，由 {@link imageToBase64} 调用） */
 function convertImageToBase64(source: string | HTMLImageElement): Promise<string> {
 	const task = new Promise<string>((resolve, reject) => {
@@ -127,7 +192,7 @@ function convertImageToBase64(source: string | HTMLImageElement): Promise<string
 				canvas.height = source.naturalHeight;
 				const ctx = canvas.getContext('2d')!;
 				ctx.drawImage(source, 0, 0);
-				const dataUrl = canvas.toDataURL('image/png');
+				const dataUrl = canvasToDataUrl(canvas, inferMimeFromUrl(source.src));
 				resolve(dataUrl);
 				return;
 			} catch {
@@ -160,7 +225,7 @@ function convertImageToBase64(source: string | HTMLImageElement): Promise<string
 				canvas.height = img.naturalHeight;
 				const ctx = canvas.getContext('2d')!;
 				ctx.drawImage(img, 0, 0);
-				resolve(canvas.toDataURL('image/png'));
+				resolve(canvasToDataUrl(canvas, inferMimeFromUrl(url)));
 			} catch {
 				// Canvas 失败，回退到 GM_xmlhttpRequest
 				gmXmlHttpRequestFallback(url, resolve, reject);
@@ -200,12 +265,14 @@ function gmXmlHttpRequestFallback(url: string, resolve: (value: string) => void,
 }
 
 /**
- * 将任意 data URL（可能含 charset 等参数、或非 png mime）统一为 data:image/png;base64,{b64} 格式。
- * 仅重写前缀与 mime，不转换图片字节。
+ * 将任意 data URL 统一为 `data:{mime};base64,{b64}` 规范格式。
+ * 去除 charset 等参数；mime 保留原值（缺失时默认 image/png）。
+ * 仅重写前缀，不转换图片字节。
  */
-function normalizeToPngDataUrl(dataUrl: string): string {
-	const m = dataUrl.match(/^data:[^;,]+.*?;base64,(.+)$/);
-	return `data:image/png;base64,${m ? m[1] : dataUrl}`;
+function normalizeDataUrl(dataUrl: string): string {
+	const m = dataUrl.match(/^data:([^;,]*)[^;]*;base64,(.+)$/);
+	const mime = m?.[1] || 'image/png';
+	return `data:${mime};base64,${m ? m[2] : dataUrl}`;
 }
 
 /** 图片最小边长阈值：低于此值的图片会被题库/模型（如豆包 14px）拒绝，需放大后再提交 */
@@ -264,20 +331,31 @@ export async function createImageSuggestion(
 	const urls: string[] = [];
 	const placeholderMap = new Map<string, string>();
 	for (const url of allUrls) {
+		// 最终产物缓存（规范化 + 放大后）：重试/重新答题直接复用
+		const cachedFinal = getFinalImage(url);
+		if (cachedFinal) {
+			placeholderMap.set(url, ` [图片${images.length + 1}] `);
+			images.push(cachedFinal);
+			urls.push(url);
+			continue;
+		}
 		const base64 = base64Map.get(url);
 		if (!base64) continue;
-		// 统一为 data:image/png;base64,{b64} 格式，去除 charset 等参数与原始 mime 差异
-		let normalized = normalizeToPngDataUrl(base64);
+		// 统一为 data:{mime};base64,{b64} 规范格式，去除 charset 等参数（保留原 mime，避免 PNG 重编码放大体积）
+		let normalized = normalizeDataUrl(base64);
 		// 过小图片放大到 ≥ MIN_IMAGE_DIMENSION，避免模型（如豆包 14px）拒绝
 		const size = getImageSize(normalized);
-		if (size && (size.width < MIN_IMAGE_DIMENSION || size.height < MIN_IMAGE_DIMENSION)) {
+		// 非 PNG（无法直接读取尺寸）也交给 upscaler 判定：达标则原样返回，过小则放大（输出 png）
+		const needsUpscale = !size || size.width < MIN_IMAGE_DIMENSION || size.height < MIN_IMAGE_DIMENSION;
+		if (needsUpscale) {
 			try {
 				normalized = await upscalePngDataUrl(normalized, MIN_IMAGE_DIMENSION);
 			} catch (e: any) {
-				console.warn(`[imageOptimize] 图片 ${size.width}x${size.height} 放大失败，已跳过：${url}（${e?.message}）`);
+				console.warn(`[imageOptimize] 图片 ${size?.width}x${size?.height} 放大失败，已跳过：${url}（${e?.message}）`);
 				continue;
 			}
 		}
+		setFinalImage(url, normalized);
 		placeholderMap.set(url, ` [图片${images.length + 1}] `);
 		images.push(normalized);
 		urls.push(url);

@@ -37,6 +37,18 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 	constructor(opts: WorkOptions<E>) {
 		super();
 		this.opts = opts;
+		// 事件监听器在构造时注册一次：doWork 可能被循环多次调用（如考试每题一次），
+		// 若在 doWork 中重复 on 会导致监听器累积泄漏，且 stop 事件会触发 N 个重复 handler
+		this.once('close', () => {
+			this.isClose = true;
+			this.stopRootObserver();
+		});
+		this.on('stop', () => {
+			this.isStop = true;
+		});
+		this.on('continuate', () => {
+			this.isStop = false;
+		});
 	}
 
 	/**
@@ -99,21 +111,8 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 		this.emit('start');
 		this.isRunning = true;
 
-		this.once('close', () => {
-			this.isClose = true;
-			this.stopRootObserver();
-		});
-
 		// 启动元素观察器：root 消失时自动关闭（幂等，重复 doWork 不会重复创建）
 		this.startRootObserver();
-
-		this.on('stop', () => {
-			this.isStop = true;
-		});
-
-		this.on('continuate', () => {
-			this.isStop = false;
-		});
 
 		/** 寻找题目父节点 */
 		const questionRoots: HTMLElement[] | null =
@@ -240,6 +239,8 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 			result.searching = false;
 			result.requested = true;
 			result.error = error;
+			// 通知答题线程搜题已完成（替代轮询，避免每题平均多等半个轮询间隔）
+			result.notifyRequested?.();
 
 			if (options?.enable_debug) {
 				console.log('搜题结果: ', ctx.searchInfos);
@@ -249,19 +250,20 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 		};
 
 		const waitForRequested = async (result: WorkResult<E>) => {
+			// 搜题已完成，直接返回
+			if (result?.requested === true) {
+				return;
+			}
 			return new Promise<void>((resolve, reject) => {
-				const interval = setInterval(() => {
-					if (result?.requested === true) {
-						clearInterval(interval);
-						clearTimeout(timeout);
-						resolve();
-					}
-				}, 200);
-
+				// 超时兜底：搜题线程挂起（如题库无响应）时不至于永久阻塞
 				const timeout = setTimeout(() => {
-					clearInterval(interval);
 					reject(new Error('答题超时！'));
 				}, (AnswerWrapperHandlerConfig.timeout_seconds + 10) * 1000);
+				// 注册搜题完成通知，替代原 setInterval 轮询
+				result.notifyRequested = () => {
+					clearTimeout(timeout);
+					resolve();
+				};
 			});
 		};
 
@@ -453,24 +455,22 @@ export class CustomOCSWorker extends CommonEventEmitter<WorkerEvents> {
 	constructor(opts: CustomWorkOptions) {
 		super();
 		this.opts = opts;
+		// 同 OCSWorker：监听器构造时注册一次，避免 doWork 重复调用累积泄漏
+		this.once('close', () => {
+			this.isClose = true;
+		});
+		this.on('stop', () => {
+			this.isStop = true;
+		});
+		this.on('continuate', () => {
+			this.isStop = false;
+		});
 	}
 
 	/** 启动答题器  */
 	async doWork(options?: { enable_debug?: boolean }) {
 		this.emit('start');
 		this.isRunning = true;
-
-		this.once('close', () => {
-			this.isClose = true;
-		});
-
-		this.on('stop', () => {
-			this.isStop = true;
-		});
-
-		this.on('continuate', () => {
-			this.isStop = false;
-		});
 
 		const questions = await this.opts.questions?.();
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OCS DeepSeek 桥接（答题应答端）
 // @namespace    ocs-deepseek-bridge
-// @version      1.0.0
+// @version      1.1.0
 // @description  OCS 网课助手配套脚本：监听 OCS 发来的答题任务，在 DeepSeek 网页版自动发送提问并回传答案。配合 OCS「通用-自动答题-DeepSeek AI 网页答题」开关使用。
 // @author       OCS
 // @match        https://chat.deepseek.com/*
@@ -17,11 +17,17 @@
 
 /*
  * 桥接协议（与 packages/scripts/src/utils/deepseek-answerer.ts 保持一致）：
- * - OCS 侧写入 GM 存储 OCS_DS_TASK_V1：{ id, kind: 'ping'|'question', type, title, options, images }
+ * - 单题协议（兼容）：OCS 侧写入 GM 存储 OCS_DS_TASK_V1：
+ *   { id, kind: 'ping'|'question', type, title, options, images }
+ * - 批量协议：{ id, kind: 'question', questions: [{ id, type, title, options }], images }
+ *   （旧版任务仍是顶层 title/options 字段，本脚本按 questions 字段是否存在自动区分）
  * - 本脚本读取任务，在 DeepSeek 页自动发送提问（含图片上传），等待回复并解析 JSON
- * - 本脚本写入 GM 存储 OCS_DS_RESULT_V1：{ id, ok, answers?, error? }
+ * - 单题结果：本脚本写入 GM 存储 OCS_DS_RESULT_V1：{ id, ok, answers?, error? }
+ * - 批量结果：{ id, ok, results: [{ id, ok, answers?, error? }] }（缺失的题目 id 会返回错误条目）
  *
- * 提示词约定：OCS 要求模型只返回 {"answers": ["答案1", ...]}，本脚本按此解析。
+ * 提示词约定：
+ * - 单题：模型只返回 {"answers": ["答案1", ...]}
+ * - 批量：模型只返回 {"results": [{"id": <题目id>, "answers": ["答案1", ...]}]}
  */
 
 (function () {
@@ -353,7 +359,7 @@
 		return lastText;
 	}
 
-	/** 从回复中解析 {"answers": [...]} */
+	/** 从回复中解析 {"answers": [...]}（单题协议） */
 	function parseAnswers(reply) {
 		if (!reply) return null;
 		// 去掉可能的 ```json 包裹
@@ -377,6 +383,47 @@
 		return null;
 	}
 
+	/**
+	 * 从回复中解析批量结果 {"results": [{id, answers}]}
+	 * @returns 与 task.questions 一一对应的条目数组；缺失的题目 id 返回错误条目
+	 */
+	function parseBatchResults(reply, task) {
+		const questions = Array.isArray(task.questions) ? task.questions : [];
+		if (!reply) return questions.map((q) => ({ id: q.id, ok: false, error: 'DeepSeek 无回复' }));
+		const text = reply.replace(/```(?:json)?/g, '');
+		const match = text.match(/\{[\s\S]*\}/);
+		if (!match) {
+			return questions.map((q) => ({ id: q.id, ok: false, error: 'DeepSeek 回复无法解析为 JSON 答案' }));
+		}
+		let byId = new Map();
+		try {
+			const data = JSON.parse(match[0]);
+			if (Array.isArray(data.results)) {
+				for (const item of data.results) {
+					if (item && item.id != null) byId.set(String(item.id), item);
+				}
+			} else if (typeof data.answer === 'string' && questions.length === 1) {
+				// 模型偶尔按单题格式回复：仅有单题时兜底接受
+				byId.set(String(questions[0].id), { id: questions[0].id, answers: [data.answer] });
+			}
+		} catch {
+			return questions.map((q) => ({ id: q.id, ok: false, error: 'DeepSeek 回复无法解析为 JSON 答案' }));
+		}
+		return questions.map((q) => {
+			const item = byId.get(String(q.id));
+			if (!item) {
+				return { id: q.id, ok: false, error: 'DeepSeek 回复中缺少本题结果' };
+			}
+			const answers = Array.isArray(item.answers)
+				? item.answers.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).filter((a) => a && a.trim())
+				: [];
+			if (answers.length === 0) {
+				return { id: q.id, ok: false, error: 'DeepSeek 未给出本题答案' };
+			}
+			return { id: q.id, ok: true, answers };
+		});
+	}
+
 	// ======================= 任务处理 =======================
 
 	let processing = false;
@@ -393,6 +440,47 @@
 			}
 
 			if (task.kind !== 'question') return;
+
+			// 批量协议：questions 数组存在时按整组题目处理
+			if (Array.isArray(task.questions) && task.questions.length > 0) {
+				/** 发送失败重试一次（页面加载慢等瞬时问题） */
+				for (let attempt = 0; attempt < 2; attempt += 1) {
+					try {
+						const prompt = buildBatchPrompt(task);
+						await fillEditor(prompt);
+						await uploadImages(task.images);
+						const sent = await clickSend();
+						if (!sent) throw new Error('未能点击发送按钮');
+
+						const reply = await waitReply();
+						const results = parseBatchResults(reply, task);
+						if (results.some((r) => r.ok)) {
+							await gmSet(RESULT_KEY, { id: task.id, ok: true, results });
+							return;
+						}
+						// 全部解析失败：若还有重试机会则重发，否则报错回传
+						if (attempt === 1) {
+							await gmSet(RESULT_KEY, {
+								id: task.id,
+								ok: false,
+								results,
+								error: 'DeepSeek 回复无法解析为 JSON 答案'
+							});
+						}
+					} catch (err) {
+						if (attempt === 1) {
+							await gmSet(RESULT_KEY, {
+								id: task.id,
+								ok: false,
+								results: task.questions.map((q) => ({ id: q.id, ok: false, error: (err && err.message) || '发送失败' })),
+								error: (err && err.message) || '发送失败'
+							});
+						}
+						await sleep(1500);
+					}
+				}
+				return;
+			}
 
 			/** 发送失败重试一次（页面加载慢等瞬时问题） */
 			for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -451,6 +539,37 @@
 		if (task.options) lines.push('', '选项：', task.options);
 		if (task.images && task.images.length) {
 			lines.push('', '（题目附带的图片已一并发送，请结合图片作答）');
+		}
+		return lines.join('\n');
+	}
+
+	/** 构造批量题目的提示词（与 OCS 侧保持一致）：要求模型只返回 JSON 结果数组 */
+	function buildBatchPrompt(task) {
+		const labels = {
+			single: '单选题',
+			multiple: '多选题',
+			judgement: '判断题',
+			completion: '填空题（可能有多个空）'
+		};
+		const questions = Array.isArray(task.questions) ? task.questions : [];
+		const lines = [
+			`你是在线答题助手。下面是 ${questions.length} 道题目，请逐题直接给出答案。`,
+			'只返回 JSON，不要输出任何其他文字或解释，格式：{"results": [{"id": <题目id>, "answers": ["答案1", "答案2"]}]}',
+			'- results 必须包含每一道题，id 原样回传题目给出的 id；',
+			'- 单选题：answers 只有一个元素，内容为正确选项的完整原文；',
+			'- 多选题：answers 为所有正确选项的完整原文，按选项顺序排列；',
+			'- 判断题：answers 为 ["正确"] 或 ["错误"]；',
+			'- 填空题：answers 按空的顺序给出每个空的答案；',
+			'- 无法确定答案时：answers 为 [""]。'
+		];
+		if (task.images && task.images.length) {
+			lines.push('（题目附带的图片已一并发送，请结合图片作答）');
+		}
+		for (const q of questions) {
+			const typeLabel = labels[q.type] || '题目';
+			lines.push('', `【id: ${q.id}】（${typeLabel}）`);
+			if (q.title) lines.push(`题目：${q.title}`);
+			if (q.options) lines.push('选项：', q.options);
 		}
 		return lines.join('\n');
 	}

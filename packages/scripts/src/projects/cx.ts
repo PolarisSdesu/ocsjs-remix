@@ -746,13 +746,25 @@ export const CXProject = Project.create({
 				};
 			},
 			oncomplete() {
-				const hackInterval = setInterval(() => {
+				// unsafeWindow.UE 是跨 window 的页面变量，无法用 MutationObserver 观察，
+				// 保留轮询但改为指数退避 + 最大等待时长，避免无限高频轮询浪费 CPU
+				let delay = 500;
+				const maxDelay = 5000;
+				const deadline = Date.now() + 5 * 60 * 1000;
+				const waitForUE = () => {
 					if (typeof $gm.unsafeWindow.UE !== 'undefined') {
-						clearInterval(hackInterval);
 						this.methods.hackEditorPaste();
 						console.log('已解除输入框无法复制粘贴限制');
+						return;
 					}
-				}, 500);
+					if (Date.now() >= deadline) {
+						console.warn('[OCS][cx] 等待 UE 编辑器超时，放弃解除复制粘贴限制');
+						return;
+					}
+					setTimeout(waitForUE, delay);
+					delay = Math.min(delay * 1.5, maxDelay);
+				};
+				waitForUE();
 			}
 		}),
 		studyDispatcher: new Script({
@@ -1732,18 +1744,42 @@ const CXAnalyses = {
 	 * - 超时后返回空数组
 	 */
 	waitForChapterInfos(timeout = 10) {
-		return new Promise<any[]>((resolve, reject) => {
-			const interval = setInterval(() => {
+		return new Promise<any[]>((resolve) => {
+			/** 命中或超时后结束观察，避免常驻监听浪费 CPU */
+			let observer: MutationObserver | undefined;
+			let settled = false;
+			const stop = () => {
+				clearTimeout(to);
+				observer?.disconnect();
+			};
+			const check = () => {
+				if (settled) {
+					return true;
+				}
 				const res = this.getChapterInfos();
 				if (res.length > 0) {
-					clearInterval(interval);
-					clearInterval(to);
+					settled = true;
+					stop();
 					resolve(res);
 				}
-			}, 1000);
-
+				return res.length > 0;
+			};
+			// 立即检查一次已渲染完成的章节列表
+			if (check()) {
+				return;
+			}
+			// 章节列表由前端异步渲染，改用 MutationObserver 驱动检查代替秒级轮询
+			if (top?.document) {
+				try {
+					observer = new MutationObserver(() => check());
+					observer.observe(top.document, { childList: true, subtree: true });
+				} catch {
+					observer = undefined;
+				}
+			}
 			const to = setTimeout(() => {
-				clearInterval(interval);
+				settled = true;
+				stop();
 				resolve([]);
 			}, timeout * 1000);
 		});
@@ -2324,19 +2360,30 @@ const JobRunner = {
 		 * 视频播放
 		 */
 		return new Promise<void>((resolve, reject) => {
-			// 检测视频
-			const reloadInterval = setInterval(() => {
+			// 检测视频错误弹窗：弹窗文案由 DOM 渲染，改用 MutationObserver 驱动检查代替固定轮询
+			let settled = false;
+			const reloadObserver = new MutationObserver(() => checkError());
+			const checkError = () => {
+				if (settled) {
+					return;
+				}
 				const errorDiv = $qs(doc, '.vjs-modal-dialog-content');
 				if (
 					['视频文件损坏', '网络错误导致视频下载中途失败', '视频因格式不支持', '网络的问题无法加载'].some((s) =>
 						errorDiv?.innerText.includes(s)
 					)
 				) {
+					settled = true;
+					// 命中后立即结束观察，避免常驻监听浪费 CPU
+					reloadObserver.disconnect();
 					$console.error('检测到视频加载失败，即将跳过视频。');
 					$message.error('检测到视频加载失败，即将跳过视频。');
 					setTimeout(resolve, 3000);
 				}
-			}, 3000);
+			};
+			reloadObserver.observe(doc, { childList: true, subtree: true, characterData: true });
+			// 立即检查一次（错误弹窗可能已经存在）
+			checkError();
 
 			const playFunction = async () => {
 				// 这里先判断，再检测，否则后续添加多个 await 会导致视频启动等待时间过长，导致用户误认为脚本失效
@@ -2354,7 +2401,7 @@ const JobRunner = {
 			media.addEventListener('ended', () => {
 				media.removeEventListener('pause', playFunction);
 				$console.log('视频播放完毕');
-				clearInterval(reloadInterval);
+				reloadObserver.disconnect();
 				resolve();
 			});
 
@@ -2889,7 +2936,11 @@ function waitForNewFaceRecognition() {
 	let notified = false;
 
 	return new Promise<void>((resolve) => {
-		const interval = setInterval(() => {
+		// 人脸弹窗位于顶层文档（与脚本同源可访问），其出现/消失由 DOM 变化驱动，
+		// 改用 MutationObserver 代替固定轮询
+		const doc = top?.document || document;
+		let observer: MutationObserver | undefined;
+		const check = () => {
 			// 人脸元素有时候 src 属性为空字符串，所以这里需要判断 src 是否为空字符串，如是则人脸识别会出现。
 			const active = hasNewFaceRecognition();
 			if (active) {
@@ -2903,10 +2954,15 @@ function waitForNewFaceRecognition() {
 					$console.warn(msg);
 				}
 			} else {
-				clearInterval(interval);
+				// 命中后立即结束观察，避免常驻监听浪费 CPU
+				observer?.disconnect();
 				resolve();
 			}
-		}, 3000);
+		};
+		observer = new MutationObserver(check);
+		observer.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'style', 'class'] });
+		// 立即检查一次（可能识别已经完成）
+		check();
 	});
 }
 /**
@@ -2916,7 +2972,11 @@ function waitForFaceRecognition() {
 	let notified = false;
 
 	return new Promise<void>((resolve) => {
-		const interval = setInterval(() => {
+		// 人脸弹窗位于顶层文档（与脚本同源可访问），其出现/消失由 DOM 变化驱动，
+		// 改用 MutationObserver 代替固定轮询
+		const doc = top?.document || document;
+		let observer: MutationObserver | undefined;
+		const check = () => {
 			// 人脸元素有时候 src 属性为空字符串，所以这里需要判断 src 是否为空字符串，如是则人脸识别会出现。
 			const active = hasFaceRecognition();
 			if (active) {
@@ -2930,10 +2990,15 @@ function waitForFaceRecognition() {
 					$console.warn(msg);
 				}
 			} else {
-				clearInterval(interval);
+				// 命中后立即结束观察，避免常驻监听浪费 CPU
+				observer?.disconnect();
 				resolve();
 			}
-		}, 3000);
+		};
+		observer = new MutationObserver(check);
+		observer.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'style', 'class'] });
+		// 立即检查一次（可能识别已经完成）
+		check();
 	});
 }
 

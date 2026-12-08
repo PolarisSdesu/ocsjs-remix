@@ -33,17 +33,30 @@ const PING_TIMEOUT_MS = 20 * 1000;
 /** GM 监听失效时的轮询兜底间隔 */
 const POLL_INTERVAL_MS = 1000;
 
+/** 发往 DeepSeek 页的批量题目（新协议） */
+export interface DeepSeekQuestion {
+	id: string;
+	/** 题型：single | multiple | judgement | completion | unknown */
+	type?: string;
+	/** 题干 */
+	title?: string;
+	/** 选项文本（换行分隔） */
+	options?: string;
+}
+
 /** 发往 DeepSeek 页的任务 */
 export interface DeepSeekTask {
 	id: string;
 	/** ping = 连通性探测；question = 答题请求 */
 	kind: 'ping' | 'question';
-	/** 题型：single | multiple | judgement | completion | unknown */
+	/** 题型：single | multiple | judgement | completion | unknown（单题协议） */
 	type?: string;
-	/** 题干（含 [图片N] 占位符时，images 中同序号的图片会被上传到对话） */
+	/** 题干（含 [图片N] 占位符时，images 中同序号的图片会被上传到对话）（单题协议） */
 	title?: string;
-	/** 选项文本（换行分隔） */
+	/** 选项文本（换行分隔）（单题协议） */
 	options?: string;
+	/** 批量协议：整组题目（存在时优先于顶层 title/options，旧版伴生脚本不识别则降级兼容） */
+	questions?: DeepSeekQuestion[];
 	/** 题目图片（dataURL 或 URL），顺序对应题干中的 [图片N] 占位符 */
 	images?: string[];
 }
@@ -54,6 +67,22 @@ export interface DeepSeekResult {
 	ok: boolean;
 	/** 答案列表（与题目答案一一对应，OCS 侧用 # 连接后交给题型处理器） */
 	answers?: string[];
+	error?: string;
+}
+
+/** 批量协议中单道题的结果 */
+export interface DeepSeekQuestionResult {
+	id: string;
+	ok: boolean;
+	answers?: string[];
+	error?: string;
+}
+
+/** DeepSeek 页返回的批量结果 */
+export interface DeepSeekBatchResult {
+	id: string;
+	ok: boolean;
+	results?: DeepSeekQuestionResult[];
 	error?: string;
 }
 
@@ -165,9 +194,10 @@ function uid(): string {
 
 /**
  * 通过 GM 存储桥向 DeepSeek 页发送任务并等待结果
- * @throws 超时或 DeepSeek 页返回错误时抛出
+ * @returns DeepSeek 页返回的原始结果对象
+ * @throws 超时或 DeepSeek 页返回错误时抛出（ok 为 false 也会抛出，error 在 message 中）
  */
-async function sendTaskAndWait(task: DeepSeekTask, timeoutMs: number): Promise<string[]> {
+async function sendTaskAndWait(task: DeepSeekTask, timeoutMs: number): Promise<DeepSeekResult> {
 	// 清理可能残留的旧结果，防止拿到上一次的同签名数据
 	await gmSet(RESULT_KEY, { id: `__stale_${task.id}` });
 
@@ -196,7 +226,37 @@ async function sendTaskAndWait(task: DeepSeekTask, timeoutMs: number): Promise<s
 	if (!result.ok) {
 		throw new Error(result.error || 'DeepSeek 网页答题失败');
 	}
-	return result.answers ?? [];
+	return result;
+}
+
+/**
+ * 通过 GM 存储桥向 DeepSeek 页发送批量任务并按题目拆分结果
+ * @throws 整组任务超时或失败时抛出
+ */
+async function sendBatchTaskAndWait(
+	task: DeepSeekTask & { questions: DeepSeekQuestion[] },
+	timeoutMs: number
+): Promise<DeepSeekQuestionResult[]> {
+	const result = await sendTaskAndWait(task, timeoutMs);
+	// 新版伴生脚本返回 results 数组；缺失的题目 id 由伴生脚本补错误条目，
+	// 此处再兜底一次（旧版伴生脚本可能按单题协议返回顶层 answers，仅有单题时兼容接受）
+	const results = Array.isArray((result as DeepSeekBatchResult).results)
+		? (result as DeepSeekBatchResult).results!
+		: task.questions.length === 1 && result.answers?.length
+			? [{ id: task.questions[0].id, ok: true, answers: result.answers }]
+			: [];
+	const byId = new Map(results.map((r) => [String(r.id), r]));
+	return task.questions.map((q) => {
+		const item = byId.get(String(q.id));
+		if (!item) {
+			return { id: q.id, ok: false, error: 'DeepSeek 回复中缺少本题结果' };
+		}
+		const answers = (item.answers ?? []).filter((a) => a && a.trim());
+		if (answers.length === 0) {
+			return { id: q.id, ok: false, error: 'DeepSeek 未给出本题答案' };
+		}
+		return { id: q.id, ok: true, answers };
+	});
 }
 
 /** 把题型映射为中文说明，写入提示词 */
@@ -215,28 +275,134 @@ function typeLabel(type: string | undefined): string {
 	}
 }
 
-/** 构造发给 DeepSeek 的提示词：要求只输出 JSON，便于可靠解析 */
-function buildPrompt(task: DeepSeekTask): string {
+/** 构造批量题目的提示词：要求只输出 JSON 结果数组 */
+function buildBatchPrompt(questions: DeepSeekQuestion[]): string {
 	const lines: string[] = [
-		`你是在线答题助手。下面是一道${typeLabel(task.type)}，请直接给出答案。`,
-		'只返回 JSON，不要输出任何其他文字或解释，格式：{"answers": ["答案1", "答案2"]}',
+		`你是在线答题助手。下面是 ${questions.length} 道题目，请逐题直接给出答案。`,
+		'只返回 JSON，不要输出任何其他文字或解释，格式：{"results": [{"id": <题目id>, "answers": ["答案1", "答案2"]}]}',
+		'- results 必须包含每一道题，id 原样回传题目给出的 id；',
 		'- 单选题：answers 只有一个元素，内容为正确选项的完整原文；',
 		'- 多选题：answers 为所有正确选项的完整原文，按选项顺序排列；',
 		'- 判断题：answers 为 ["正确"] 或 ["错误"]；',
 		'- 填空题：answers 按空的顺序给出每个空的答案；',
 		'- 无法确定答案时：answers 为 [""]。'
 	];
-	if (task.title) {
-		lines.push('', `题目：${task.title}`);
-	}
-	if (task.options) {
-		lines.push('', '选项：', task.options);
+	for (const q of questions) {
+		lines.push('', `【id: ${q.id}】（${typeLabel(q.type)}）`);
+		if (q.title) {
+			lines.push(`题目：${q.title}`);
+		}
+		if (q.options) {
+			lines.push('选项：', q.options);
+		}
 	}
 	return lines.join('\n');
 }
 
+// ======================= 请求合并窗口（Promise pending 池） =======================
+
+/** 请求合并窗口时长：窗口内到达的题目合并成一个 DeepSeek 任务 */
+const COALESCE_WINDOW_MS = 2000;
+/** 每组最大题目数（参考 ScriptCat 9018 脚本的 5 题一组思路） */
+const BATCH_MAX_QUESTIONS = 5;
+
+interface PendingDeepSeekRequest {
+	wrappers: AnswererWrapper[];
+	env: { title?: string; options?: string; type?: string; images?: string[] };
+	/** 批量协议中的题目 id */
+	questionId: string;
+	resolve: (infos: SearchInformation[]) => void;
+}
+
+/** 等待合并的请求池 */
+let pendingRequests: PendingDeepSeekRequest[] = [];
+/** 合并窗口定时器（非 null 表示窗口开启中） */
+let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** 把单题环境转换成批量协议中的题目 */
+function toBatchQuestion(id: string, env: PendingDeepSeekRequest['env']): DeepSeekQuestion {
+	return { id, type: env.type, title: env.title, options: env.options };
+}
+
+/**
+ * 批量答题接口：一次任务发送整组题目，解析后按题目分发结果
+ * @param tasks 题目列表（id 需唯一）
+ * @param images 题目图片（dataURL 或 URL）
+ */
+export async function deepSeekAnswererHandlerBatch(
+	tasks: DeepSeekQuestion[],
+	images?: string[]
+): Promise<DeepSeekQuestionResult[]> {
+	if (tasks.length === 0) return [];
+	const task: DeepSeekTask & { questions: DeepSeekQuestion[] } = {
+		id: uid(),
+		kind: 'question',
+		questions: tasks,
+		images: (images ?? []).filter(Boolean)
+	};
+	try {
+		await gmSet(TASK_KEY, task);
+		return await sendBatchTaskAndWait(task, ANSWER_TIMEOUT_MS);
+	} catch (err) {
+		const error = (err as Error)?.message || 'DeepSeek 网页答题失败';
+		return tasks.map((q) => ({ id: q.id, ok: false, error }));
+	}
+}
+
+/** 合并窗口到期：取出一组题目，发送批量任务并把结果分发回各请求 */
+async function flushPendingRequests(): Promise<void> {
+	coalesceTimer = null;
+	const batch = pendingRequests.splice(0, BATCH_MAX_QUESTIONS);
+	// 队列里还有剩余题目时，开下一个合并窗口
+	if (pendingRequests.length > 0) {
+		coalesceTimer = setTimeout(() => void flushPendingRequests(), COALESCE_WINDOW_MS);
+	}
+
+	// 组内题目 id 去重（同 id 极端情况下只会保留第一个，结果仍会分发给所有请求）
+	const questions = batch.map((req) => toBatchQuestion(req.questionId, req.env));
+	const images = batch.flatMap((req) => req.env.images ?? []);
+
+	const perQuestionResults = await deepSeekAnswererHandlerBatch(questions, images);
+	const byId = new Map(perQuestionResults.map((r) => [String(r.id), r]));
+
+	for (const req of batch) {
+		const result = byId.get(String(req.questionId));
+		const ok = result?.ok === true;
+		const answers = result?.answers ?? [];
+		const error = ok ? undefined : result?.error || 'DeepSeek 网页答题失败';
+		req.resolve(
+			req.wrappers.map((wrapper) => ({
+				url: wrapper.url,
+				name: wrapper.name || DEEPSEEK_ANSWERER_NAME,
+				homepage: wrapper.homepage,
+				results: ok && answers.length ? [{ question: req.env.title ?? '', answer: answers.join('#') }] : [],
+				response: answers,
+				data: { questionId: req.questionId, answers },
+				error
+			}))
+		);
+	}
+}
+
+/** 把请求放入合并池；窗口未开启则开启，池满一组时立即发送 */
+function enqueueDeepSeekRequest(req: PendingDeepSeekRequest): void {
+	pendingRequests.push(req);
+	if (coalesceTimer === null) {
+		coalesceTimer = setTimeout(() => void flushPendingRequests(), COALESCE_WINDOW_MS);
+	}
+	// 池满一组：立即 flush（清掉窗口定时器，由 flush 负责开启下一窗口）
+	if (pendingRequests.length >= BATCH_MAX_QUESTIONS && coalesceTimer !== null) {
+		clearTimeout(coalesceTimer);
+		coalesceTimer = null;
+		void flushPendingRequests();
+	}
+}
+
 /**
  * DeepSeek AI 网页答题器的搜索实现（替代 defaultAnswerWrapperHandler 的 HTTP 请求路径）
+ *
+ * OCSWorker 是逐题回调，这里通过「请求合并窗口」实现批量：2 秒内到达的题目合并成
+ * 一个 DeepSeek 任务（最多 5 题一组），回复后按题目 id 分发回各请求（Promise pending 池）。
  * @param wrappers 题库配置（只会处理 DeepSeek 答题器，其余忽略）
  * @param env 题目上下文（title / options / type / images，与 defaultAnswerWrapperHandler 一致）
  */
@@ -254,35 +420,14 @@ export async function deepSeekAnswererHandler(
 		return [];
 	}
 
-	const task: DeepSeekTask = {
-		id: uid(),
-		kind: 'question',
-		type: env.type,
-		title: env.title,
-		options: env.options,
-		images: (env.images ?? []).filter(Boolean)
-	};
-
-	let answers: string[] = [];
-	let error: string | undefined;
-	try {
-		await gmSet(TASK_KEY, task);
-		answers = await sendTaskAndWait(task, ANSWER_TIMEOUT_MS);
-	} catch (err) {
-		error = (err as Error)?.message || 'DeepSeek 网页答题失败';
-	}
-
-	return deepseekWrappers.map((wrapper) => ({
-		url: wrapper.url,
-		name: wrapper.name || DEEPSEEK_ANSWERER_NAME,
-		homepage: wrapper.homepage,
-		results: answers.length
-			? [{ question: env.title ?? '', answer: answers.join('#') }]
-			: [],
-		response: answers,
-		data: task,
-		error
-	}));
+	return await new Promise<SearchInformation[]>((resolve) => {
+		enqueueDeepSeekRequest({
+			wrappers: deepseekWrappers,
+			env,
+			questionId: uid(),
+			resolve
+		});
+	});
 }
 
 /**

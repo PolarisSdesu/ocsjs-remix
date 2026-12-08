@@ -632,6 +632,12 @@ export function createCommonAnswerer(options: {
 		}
 		const titleImages = titleResult.images;
 
+		// 先做一次缓存命中判断：命中则立即返回，未命中才延迟搜题（防题库限流）
+		const cachedResults = await BackgroundProject.scripts.data.methods.searchAnswerInCaches(title, () => []);
+		if (cachedResults.length > 0) {
+			return cachedResults;
+		}
+
 		return await BackgroundProject.scripts.data.methods.searchAnswerInCaches(title, async () => {
 			await $.sleep((options.period ?? 3) * 1000);
 			const optResult = normalize(

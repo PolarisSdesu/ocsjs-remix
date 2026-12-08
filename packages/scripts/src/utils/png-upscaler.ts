@@ -33,16 +33,21 @@ interface PngInfo {
 
 // ========== 基础工具 ==========
 
-function dataUrlToBytes(dataUrl: string): Uint8Array | undefined {
-	const m = dataUrl.match(/^data:[^;,]+.*?;base64,(.+)$/);
-	if (!m) return undefined;
+/** base64 字符串 → 字节（可只传前缀片段，用于仅需读取 PNG 头的场景） */
+function base64ToBytes(b64: string): Uint8Array {
 	if (typeof Buffer !== 'undefined') {
-		return new Uint8Array(Buffer.from(m[1], 'base64'));
+		return new Uint8Array(Buffer.from(b64, 'base64'));
 	}
-	const bin = atob(m[1]);
+	const bin = atob(b64);
 	const bytes = new Uint8Array(bin.length);
 	for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
 	return bytes;
+}
+
+function dataUrlToBytes(dataUrl: string): Uint8Array | undefined {
+	const m = dataUrl.match(/^data:[^;,]+.*?;base64,(.+)$/);
+	if (!m) return undefined;
+	return base64ToBytes(m[1]);
 }
 
 function bytesToDataUrl(bytes: Uint8Array): string {
@@ -129,8 +134,12 @@ function zlibDeflate(data: Uint8Array): Uint8Array {
 
 /** 获取 PNG 尺寸（仅 8 位、颜色类型 0/2/4/6；否则 undefined） */
 export function getImageSize(dataUrl: string): PngInfo | undefined {
-	const bytes = dataUrlToBytes(dataUrl);
-	if (!bytes || bytes.length < 26) return undefined;
+	// IHDR 固定在 PNG 头部（前 33 字节内），只需解码 base64 前缀，
+	// 避免对整张大图的 base64 做全量 atob 解码（2000 字符前缀约对应 1.5KB 字节，足够）
+	const m = dataUrl.match(/^data:[^;,]+.*?;base64,(.{0,2000})/);
+	if (!m) return undefined;
+	const bytes = base64ToBytes(m[1]);
+	if (bytes.length < 26) return undefined;
 	for (let i = 0; i < 8; i++) if (bytes[i] !== PNG_SIG[i]) return undefined;
 	const width = readUint32BE(bytes, 16);
 	const height = readUint32BE(bytes, 20);

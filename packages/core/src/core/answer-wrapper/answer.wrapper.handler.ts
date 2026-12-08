@@ -8,6 +8,24 @@ export const AnswerWrapperHandlerConfig = {
 };
 
 /**
+ * handler 源码字符串 → 编译后的函数缓存。
+ * new Function 编译开销较大，同一题库配置的 handler 源码每题完全相同，
+ * 缓存后整个答题过程只编译一次。
+ */
+const compiledFunctionCache = new Map<string, any>();
+
+/** 按源码字符串编译并缓存函数（memoize） */
+function compileFunction(source: string): any {
+	let fn = compiledFunctionCache.get(source);
+	if (fn === undefined) {
+		// eslint-disable-next-line no-new-func
+		fn = Function(source)();
+		compiledFunctionCache.set(source, fn);
+	}
+	return fn;
+}
+
+/**
  *
  * 默认题库配置解析器
  *
@@ -66,7 +84,19 @@ export async function defaultAnswerWrapperHandler(
 	}
 ): Promise<SearchInformation[]> {
 	const searchInfos: SearchInformation[] = [];
-	const temp: AnswererWrapper[] = JSON.parse(JSON.stringify(answererWrappers));
+	// 性能优化：原全量 JSON 深拷贝在大配置（含图片 base64 data）时开销巨大。
+	// 实际只会被就地修改的是 headers（下方默认 Content-Type）与 data 顶层键（resolvePlaceHolder 递归赋值），
+	// 故仅浅拷贝这两层，data 内嵌套对象的原配置被修改也是幂等的（占位符替换后不再变化）。
+	const temp: AnswererWrapper[] = answererWrappers.map((wrapper) => ({
+		...wrapper,
+		headers: { ...(wrapper.headers ?? {}) },
+		data:
+			wrapper.data && typeof wrapper.data === 'object'
+				? Object.fromEntries(
+						Object.entries(wrapper.data).map(([k, v]) => [k, v && typeof v === 'object' ? { ...v } : v])
+				  )
+				: wrapper.data
+	}));
 	if (temp.length === 0) {
 		throw new Error('题库配置不能为空，请配置后重新开始自动答题。');
 	}
@@ -128,8 +158,8 @@ export async function defaultAnswerWrapperHandler(
 					Object.keys(wrapperData).forEach((key) => {
 						// 如果存在字段解析器
 						if (typeof (wrapperData as any)[key] === 'object' && Reflect.has((wrapperData as any)[key], 'handler')) {
-							// eslint-disable-next-line no-new-func
-							const handler = Function(Reflect.get((wrapperData as any)[key], 'handler'))();
+							// 编译结果已缓存（同一配置源码每题相同）
+							const handler = compileFunction(Reflect.get((wrapperData as any)[key], 'handler'));
 							if (typeof handler !== 'function') {
 								throw new Error('data 字段解析器必须返回一个函数');
 							}
@@ -154,7 +184,8 @@ export async function defaultAnswerWrapperHandler(
 						responseType: responseType || contentType,
 						data: requestData,
 						type,
-						headers: JSON.parse(JSON.stringify(headers || {}))
+						// headers 已是本次调用的私有拷贝（见上方 temp 浅拷贝），直接传递
+						headers
 					}),
 					$.sleep((AnswerWrapperHandlerConfig.timeout_seconds ?? 60) * 1000)
 				]);
@@ -164,8 +195,8 @@ export async function defaultAnswerWrapperHandler(
 
 				/** 从 handler 获取搜索到的题目和回答 */
 
-				// eslint-disable-next-line no-new-func
-				const responseHandler = Function(handler)();
+				// 编译结果已缓存（同一配置源码每题相同）
+				const responseHandler = compileFunction(handler);
 				if (typeof responseHandler !== 'function') {
 					throw new Error('handler 响应处理器必须返回一个函数');
 				}

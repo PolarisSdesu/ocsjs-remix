@@ -56,6 +56,11 @@ export interface WorkResult<E extends RawElements> {
 	result?: ResolverResult;
 	error?: string;
 	ctx?: WorkContext<E>;
+	/**
+	 * 内部使用：搜题完成（requested 置为 true）时的通知回调。
+	 * 由 waitForRequested 注册，替代轮询，搜题完成即刻唤醒答题线程。
+	 */
+	notifyRequested?: () => void;
 }
 
 /**
