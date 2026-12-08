@@ -12,11 +12,7 @@ import { $ui, $message, MessageElement, Script, h, CommonEventEmitter, cors, $el
 import { CommonEvents, CommonProject } from '../projects/common';
 import { $console, BackgroundProject } from '../projects/background';
 import { CommonWorkOptions } from '.';
-import {
-	deepSeekAnswererHandler,
-	isDeepSeekAnswererWrapper,
-	DEEPSEEK_ANSWERER_NAME
-} from './deepseek-answerer';
+import { deepSeekAnswererHandler, isDeepSeekAnswererWrapper, DEEPSEEK_ANSWERER_NAME } from './deepseek-answerer';
 import { createIframeControlSession } from './iframe-control-bar';
 import {
 	buildAnswererEnv,
@@ -624,6 +620,11 @@ export function createCommonAnswerer(options: {
 	let imageOptimizeOffWarned = false;
 	let imageConvertFailWarned = false;
 
+	/** 同题并发去重池：多线程答题时同 title 的搜题合并为同一个 Promise，完成后自动清理 */
+	const pendingSearches = new Map<string, Promise<SearchInformation[]>>();
+	/** 上一次真实搜题请求发出的时间：差值退避用，保证相邻真实请求间隔不小于 period */
+	let lastRequestAt = 0;
+
 	return async (elements: any, ctx: WorkContext<any>): Promise<SearchInformation[]> => {
 		const titleResult = normalize(options.titleTransform(elements, ctx));
 		const title = titleResult.text;
@@ -632,14 +633,17 @@ export function createCommonAnswerer(options: {
 		}
 		const titleImages = titleResult.images;
 
-		// 先做一次缓存命中判断：命中则立即返回，未命中才延迟搜题（防题库限流）
-		const cachedResults = await BackgroundProject.scripts.data.methods.searchAnswerInCaches(title, () => []);
-		if (cachedResults.length > 0) {
-			return cachedResults;
+		// 同 title 并发搜题去重：共享同一个进行中的 Promise
+		const pending = pendingSearches.get(title);
+		if (pending) {
+			return pending;
 		}
 
-		return await BackgroundProject.scripts.data.methods.searchAnswerInCaches(title, async () => {
-			await $.sleep((options.period ?? 3) * 1000);
+		// 缓存命中时 searchAnswerInCaches 直接返回（零延迟），未命中才进入 fetcher 并做差值退避（防题库限流）
+		const task = BackgroundProject.scripts.data.methods.searchAnswerInCaches(title, async () => {
+			// 差值退避：距上次真实请求不足 period 时只补齐差值，首次请求零延迟
+			await $.sleep(Math.max(0, (options.period ?? 3) * 1000 - (Date.now() - lastRequestAt)));
+			lastRequestAt = Date.now();
 			const optResult = normalize(
 				options.optionsTransform
 					? options.optionsTransform(elements, ctx)
@@ -696,6 +700,12 @@ export function createCommonAnswerer(options: {
 			}
 			return searchInfos;
 		});
+		// 完成后清理去重池，避免 Map 无限增长
+		pendingSearches.set(
+			title,
+			task.finally(() => pendingSearches.delete(title))
+		);
+		return pendingSearches.get(title)!;
 	};
 }
 
