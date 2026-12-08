@@ -6,18 +6,83 @@
 
 # OCS Remix 网课助手（超星版）
 
-> ocsjs-remix：基于上游 [ocsjs](https://github.com/ocsjs/ocsjs) 裁剪的精简版，仅保留超星（学习通）平台逻辑，并接入 DeepSeek AI 网页答题
-
-![GitHub Repo stars](https://img.shields.io/github/stars/ocsjs/ocsjs)
-![npm](https://img.shields.io/npm/v/ocsjs?color=red)
-![NPM](https://img.shields.io/npm/l/ocsjs)
-![今日安装](https://img.shields.io/badge/dynamic/json?color=orange&label=今日安装&query=$.data.today_install&url=https://scriptcat.org/api/v2/scripts/367)
-![总共安装](https://img.shields.io/badge/dynamic/json?color=red&label=总共安装&query=$.data.total_install&url=https://scriptcat.org/api/v2/scripts/367)
+> ocsjs-remix：基于上游 [OCS 网课助手](https://github.com/ocsjs/ocsjs) 裁剪的精简版，**仅保留超星（学习通）平台**，并接入 **DeepSeek AI 网页答题**
 
 </div>
- 
-<div align="center">
 
-## 官网及教程 [https://docs.ocsjs.com](https://docs.ocsjs.com)
+---
 
-</div>
+## 这是什么
+
+上游 [ocsjs](https://github.com/ocsjs/ocsjs) 支持多个网课平台，本仓库只保留**超星（学习通 / chaoxing.com）**的逻辑，裁掉了智慧树、智慧职教、继续教育、i 课程、雨课堂等平台，同时在原架构上做了增强：
+
+- ✂️ **单平台精简**：删除其余全部平台代码，构建产物从上游多平台体积显著缩减
+- 🤖 **DeepSeek AI 网页答题**：无需付费题库 API，题目自动发给你已登录的 DeepSeek 网页对话，答案走 OCS 原有回填引擎（协议移植自 ScriptCat 脚本 [9018](https://scriptcat.org/zh-CN/script-show-page/9018)，MIT）
+- ⚡ **性能优化**：构建压缩（-50%）、题库缓存命中零延迟、DeepSeek 请求合并（5 题一轮对话）、DOM 等待全面 MutationObserver 化、内存泄漏修复、图片传输保留原格式（上行体积降 5-10 倍）
+
+上游的超星功能全部保留：章节测验 / 作业 / 考试自动答题、视频 / 文档自动学习、字体反混淆（font-decrypt）、题库配置与缓存、AI 图片题优化等。
+
+## 安装使用
+
+### 1. 安装脚本管理器
+
+[Scriptcat 脚本猫](https://docs.scriptcat.org/) 或 [Tampermonkey 油猴](https://www.tampermonkey.net/)。
+
+### 2. 安装主脚本
+
+从源码构建（见下文），然后把 `dist/ocs.user.js` 拖入脚本管理器安装（或新建脚本粘贴内容）。
+
+### 3.（可选）安装 DeepSeek AI 答题伴生脚本
+
+1. 新建脚本，粘贴 `packages/scripts/assets/deepseek-bridge.user.js` 的内容（运行于 `chat.deepseek.com`）
+2. 打开并登录 [chat.deepseek.com](https://chat.deepseek.com/)，标签页保持开启
+3. OCS 面板 → 通用 → 自动答题 → 勾选「**DeepSeek AI 网页答题**」
+
+之后超星的答题流程中，题干+选项会自动批量发给 DeepSeek（5 题一组一轮对话），答案由 OCS 自动匹配选项并回填。未配置题库时它也可作为独立答题来源。
+
+### 4. 配置题库（可选，与 AI 答题互补）
+
+OCS 面板 → 通用 → 自动答题 → 题库配置，粘贴题库接口配置（格式同上游 ocsjs）。
+
+## 从源码构建
+
+```bash
+pnpm install
+
+# 类型检查
+node node_modules/typescript/bin/tsc --noEmit -p packages/scripts/tsconfig.json
+
+# 完整构建（需 gulp + 各包 .bin 在 PATH，详见 AGENTS.md）
+node node_modules/gulp/bin/gulp.js -f scripts/build-core.js
+```
+
+产物在 `dist/`：
+
+| 文件 | 说明 |
+|---|---|
+| `ocs.user.js` | 主脚本（超星页面自动运行） |
+| `ocs.common.user.js` | 全域名通用版 |
+| `ocs.meta.js` | 脚本元信息 |
+| `index.js` / `core.js` | UMD 库（开发调试用，全局名 `OCS`） |
+| `style.css` | 样式资源 |
+
+详细架构、约定与注意事项见 [AGENTS.md](AGENTS.md)。
+
+## 与上游的主要差异
+
+| | 上游 ocsjs | ocsjs-remix |
+|---|---|---|
+| 平台 | 超星等 6 个平台 | 仅超星 |
+| AI 答题 | 无 | DeepSeek 网页桥接 |
+| 搜题延迟 | 每题固定 3s | 缓存命中即时返回 |
+| 构建产物 | 未压缩 | esbuild 压缩（-50%） |
+| DOM 等待 | 大量轮询 | MutationObserver 为主 |
+
+## 致谢
+
+- [ocsjs](https://github.com/ocsjs/ocsjs) — 上游项目，本仓库的全部基础架构来自它
+- [ScriptCat 9018「学习通 AI 助手」](https://scriptcat.org/zh-CN/script-show-page/9018) — DeepSeek 网页桥接协议来源（MIT）
+
+## 许可
+
+[MIT](LICENSE)（继承上游）

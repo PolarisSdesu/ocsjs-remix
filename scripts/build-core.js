@@ -48,10 +48,8 @@ function loadDistOcs() {
 
 /** @return {import('../packages/utils').CreateOptions} */
 function createOptions(ocs) {
-	const { CXProject, ZHSProject, ZJYProject, IcveMoocProject, ICourseProject, YKTProject } = ocs;
-	const projectList = [CXProject, ZHSProject, ZJYProject, IcveMoocProject, ICourseProject, YKTProject]
-		.map((s) => `【${s.name}】`)
-		.join(' ');
+	const { CXProject } = ocs;
+	const projectList = `【${CXProject.name}】`;
 
 	const matchMetadata = Array.from(
 		new Set(
@@ -74,13 +72,12 @@ function createOptions(ocs) {
 			gap: '\t'.repeat(4)
 		},
 		metadata: {
-			name: 'OCS 网课助手',
+			name: 'OCS Remix 网课助手（超星版）',
 			version: version,
 			description: [
-				'OCS(online-course-script) 网课助手，官网 https://docs.ocsjs.com ，专注于帮助大学生从网课中释放出来',
-				'让自己的时间把握在自己的手中，拥有人性化的操作页面，流畅的步骤提示，支持 ',
-				projectList,
-				'等网课的学习，作业。具体的功能请查看脚本悬浮窗中的教程页面。'
+				'ocsjs-remix：基于上游 OCS(online-course-script) 网课助手裁剪的精简版，仅保留超星（学习通）平台，',
+				`支持 ${projectList} 的学习、作业、考试自动答题，并接入 DeepSeek AI 网页答题。`,
+				'具体的功能请查看脚本悬浮窗中的教程页面。'
 			].join(' '),
 			author: 'enncy',
 			license: 'MIT',
