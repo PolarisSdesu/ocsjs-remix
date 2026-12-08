@@ -11,6 +11,8 @@ export interface CommonWorkOptions {
 	stopSecondWhenFinish: number;
 	redundanceWordsText: string;
 	answerSeparators: string;
+	/** 搜题硬超时（秒）：整卷批量模式下由 getWorkOptions 放宽，未设置时 worker 使用默认值 */
+	searchTimeoutSeconds?: number;
 }
 
 /**

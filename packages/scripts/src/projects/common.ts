@@ -43,7 +43,7 @@ import {
 } from '../utils/answerer-device-flow';
 import type { DeviceCodeInfo } from '../utils/answerer-device-flow';
 import { confirmRiskyAnswerWrappers } from '../utils/answer-wrapper-security';
-import { createDeepSeekAnswererWrapper, DEEPSEEK_ANSWERER_NAME } from '../utils/deepseek-answerer';
+import { createDeepSeekAnswererWrapper, DEEPSEEK_ANSWERER_NAME, setDeepSeekBatchMode } from '../utils/deepseek-answerer';
 import { initEdgeMinimize } from '../utils/edge-minimize';
 import {
 	createAnswererWrapperSection,
@@ -264,6 +264,15 @@ export const CommonProject = Project.create({
 				deepseekAnswererEnabled: {
 					label: 'DeepSeek AI 网页答题',
 					separator: '自动答题',
+					defaultValue: false,
+					attrs: { type: 'checkbox' }
+				},
+				/**
+				 * DeepSeek 整卷批量模式：整卷题目一次性发给 AI 作答（单批上限 50 题）。
+				 * 仅在 DeepSeek 答题器开启时生效；开启后会自动提高搜题并发与超时上限
+				 */
+				deepseekBatchMode: {
+					label: 'DeepSeek 整卷批量模式',
 					defaultValue: false,
 					attrs: { type: 'checkbox' }
 				},
@@ -1251,6 +1260,20 @@ export const CommonProject = Project.create({
 							this.cfg.disabledAnswererWrapperNames.find((daw) => daw === DEEPSEEK_ANSWERER_NAME) === undefined
 						) {
 							workOptions.answererWrappers.push(createDeepSeekAnswererWrapper());
+
+							/**
+							 * 整卷批量模式：放大 DeepSeek 单批题量与合并窗口（utils/deepseek-answerer 注入），
+							 * 并提高搜题并发让整卷题目尽快入池；整卷一次返回耗时远超普通单批，
+							 * 同步放宽 worker 搜题硬超时
+							 */
+							const batchMode = !!this.cfg.deepseekBatchMode;
+							setDeepSeekBatchMode(batchMode);
+							if (batchMode) {
+								workOptions.thread = Math.max(workOptions.thread || 1, 50);
+								workOptions.searchTimeoutSeconds = 250;
+							}
+						} else {
+							setDeepSeekBatchMode(false);
 						}
 
 						return workOptions;

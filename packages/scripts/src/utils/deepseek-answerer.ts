@@ -330,6 +330,32 @@ const BATCH_MAX_QUESTIONS = 5;
 /** 允许同时在途的最大批次数：前一慢批次不再阻塞后续题目的发送 */
 const MAX_IN_FLIGHT_BATCHES = 2;
 
+// ======================= 整卷批量模式 =======================
+
+/**
+ * 整卷批量模式（设置开关 deepseekBatchMode 控制，经 setDeepSeekBatchMode 注入）：
+ * 单批题量与合并窗口大幅放大，配合 worker 搜题线程数提升（common.getWorkOptions 注入），
+ * 让整卷题目在一次 AI 对话往返中作答，替代逐批多轮往返。
+ */
+let batchModeEnabled = false;
+export function setDeepSeekBatchMode(enabled: boolean): void {
+	batchModeEnabled = enabled;
+}
+/** 批量模式单批题目上限 */
+const BATCH_MODE_MAX_QUESTIONS = 50;
+/** 批量模式合并窗口（等齐并发入池的整卷题目） */
+const BATCH_MODE_COALESCE_WINDOW_MS = 3000;
+
+/** 当前生效的单批题目上限 */
+function batchMaxQuestions(): number {
+	return batchModeEnabled ? BATCH_MODE_MAX_QUESTIONS : BATCH_MAX_QUESTIONS;
+}
+
+/** 当前生效的合并窗口时长 */
+function coalesceWindowMs(): number {
+	return batchModeEnabled ? BATCH_MODE_COALESCE_WINDOW_MS : COALESCE_WINDOW_MS;
+}
+
 interface PendingDeepSeekRequest {
 	wrappers: AnswererWrapper[];
 	env: { title?: string; options?: string; type?: string; images?: string[] };
@@ -446,7 +472,7 @@ export async function deepSeekAnswererHandlerBatch(
 async function flushPendingRequests(): Promise<void> {
 	coalesceTimer = null;
 	if (pendingRequests.length === 0) return;
-	const batch = pendingRequests.splice(0, BATCH_MAX_QUESTIONS);
+	const batch = pendingRequests.splice(0, batchMaxQuestions());
 	inFlightBatches += 1;
 
 	try {
@@ -485,7 +511,7 @@ async function flushPendingRequests(): Promise<void> {
 			void flushPendingRequests();
 		} else if (pendingRequests.length > 0 && coalesceTimer === null) {
 			// 并发已满：仍需开启窗口，等待某批次完成后的 finally 接续（enqueue 也会视情况开窗）
-			coalesceTimer = setTimeout(() => void flushPendingRequests(), COALESCE_WINDOW_MS);
+			coalesceTimer = setTimeout(() => void flushPendingRequests(), coalesceWindowMs());
 		}
 	}
 }
@@ -504,11 +530,11 @@ function enqueueDeepSeekRequest(req: PendingDeepSeekRequest): void {
 	}
 	// 有在途批次：等待合并窗口聚拢更多题目，减少对话往返次数
 	if (coalesceTimer === null) {
-		coalesceTimer = setTimeout(() => void flushPendingRequests(), COALESCE_WINDOW_MS);
+		coalesceTimer = setTimeout(() => void flushPendingRequests(), coalesceWindowMs());
 	}
 	// 池满一组且有并发余量：立即 flush（清掉窗口定时器，由 flush 负责后续接续）
 	if (
-		pendingRequests.length >= BATCH_MAX_QUESTIONS &&
+		pendingRequests.length >= batchMaxQuestions() &&
 		coalesceTimer !== null &&
 		inFlightBatches < MAX_IN_FLIGHT_BATCHES
 	) {

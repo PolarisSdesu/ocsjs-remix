@@ -683,7 +683,13 @@ export const CXProject = Project.create({
 						mount_script: this,
 						// 因为超星是每个题目一个页面，这里加快开始速度，避免等待，默认5秒，这里加快为默认3秒间隔
 						start_delay_seconds: workOptions.period,
-						workerProvider: (opts) => workOrExam(isExam ? 'exam' : 'work', { ...opts, preview_mode: false, thread: 1 })
+						// 非整卷预览的题目逐页展示，强制单线程；整卷批量模式下保留 getWorkOptions 注入的高并发
+						workerProvider: (opts) =>
+							workOrExam(isExam ? 'exam' : 'work', {
+								...opts,
+								preview_mode: false,
+								thread: opts.searchTimeoutSeconds ? opts.thread : 1
+							})
 					});
 					return;
 				}
@@ -1238,6 +1244,7 @@ function workOrExam(
 		thread,
 		redundanceWordsText,
 		answerSeparators,
+		searchTimeoutSeconds,
 		preview_mode
 	}: CommonWorkOptions & {
 		// 整卷预览模式
@@ -1332,6 +1339,7 @@ function workOrExam(
 			filling: '.filling_answer'
 		},
 		thread: thread ?? 1,
+		searchTimeoutSeconds,
 		answerSeparators: answerSeparators.split(',').map((s) => s.trim()),
 		/** 默认搜题方法构造器 */
 		answerer: createCommonAnswerer({
@@ -1533,6 +1541,7 @@ function mobilelearn(opts: CommonWorkOptions) {
 			options: '.option-result'
 		},
 		thread: opts.thread ?? 1,
+		searchTimeoutSeconds: opts.searchTimeoutSeconds,
 		answerSeparators: opts.answerSeparators.split(',').map((s) => s.trim()),
 		/** 默认搜题方法构造器 */
 		answerer: createCommonAnswerer({
@@ -2561,7 +2570,8 @@ const JobRunner = {
 			thread,
 			stopSecondWhenFinish,
 			redundanceWordsText,
-			answerSeparators
+			answerSeparators,
+			searchTimeoutSeconds
 		}: CommonWorkOptions
 	) {
 		if (answererWrappers === undefined || answererWrappers.length === 0) {
@@ -2661,6 +2671,7 @@ const JobRunner = {
 				commonOptionsSelectBoxs: '.commonTm .B-answerCon'
 			},
 			thread: thread ?? 1,
+			searchTimeoutSeconds,
 			answerSeparators: answerSeparators.split(',').map((s) => s.trim()),
 			/** 默认搜题方法构造器 */
 			answerer: createCommonAnswerer({
