@@ -22,14 +22,17 @@ const POLL_INTERVAL_MS = 1000;
 const POLL_INTERVAL_MAX_MS = 5000;
 /** 等待回复总超时 */
 const REPLY_TIMEOUT_MS = 220 * 1000;
-/** 回复稳定判定：内容持续该时长不变视为生成结束 */
-const REPLY_STABLE_MS = 2500;
-/** 最短等待（思考阶段可能长时间无正文） */
-const MIN_REPLY_WAIT_MS = 15 * 1000;
+/** 回复稳定判定：内容持续该时长不变视为生成结束（配合停止按钮消失检测，可显著缩短） */
+const REPLY_STABLE_MS = 1200;
+/**
+ * 最短等待：仅在从未观察到"生成中"状态时的保守兜底（防止把流式开始前
+ * 的空窗口误判为完成）。一旦看到停止按钮出现后又消失，内容稳定即立刻返回。
+ */
+const MIN_REPLY_WAIT_MS = 2 * 1000;
 /** 发送按钮可用等待上限 */
 const SEND_ENABLE_TIMEOUT_MS = 30 * 1000;
-/** 图片上传后等待 */
-const UPLOAD_WAIT_MS = 2500;
+/** 图片上传后等待（等待缩略图渲染，防止发送按钮仍处于禁用态即可） */
+const UPLOAD_WAIT_MS = 800;
 /** 最多同时上传的题目图片数 */
 const MAX_UPLOAD_IMAGES = 3;
 
@@ -381,9 +384,11 @@ async function waitReply(): Promise<string> {
 	let lastText = '';
 	let lastChangeAt = Date.now();
 	let lastLength = -1;
+	/** 是否观察到过"生成中"状态（停止按钮出现）：观察到过之后按钮消失即可放心返回，不必等满最短等待 */
+	let sawGenerating = false;
 
 	while (Date.now() - start < REPLY_TIMEOUT_MS) {
-		await sleep(800);
+		await sleep(250);
 		const text = getLastAssistantText();
 		const length = normalizeText(text).length;
 		if (text && length !== lastLength) {
@@ -393,11 +398,16 @@ async function waitReply(): Promise<string> {
 		if (text && text !== lastText) {
 			lastText = text;
 		}
-		const waitedEnough = Date.now() - start >= MIN_REPLY_WAIT_MS;
-		const stable = Date.now() - lastChangeAt >= REPLY_STABLE_MS;
 		// 正在生成时会出现停止按钮，消失即代表生成结束
 		const generating = Boolean(document.querySelector(SELECTORS.stopButton));
-		if (waitedEnough && stable && !generating && normalizeText(lastText)) {
+		if (generating) {
+			sawGenerating = true;
+		}
+		const waitedEnough = Date.now() - start >= MIN_REPLY_WAIT_MS;
+		const stable = Date.now() - lastChangeAt >= REPLY_STABLE_MS;
+		// 返回条件：内容已稳定、不在生成中，且（观察到过生成态 或 已过最短等待）
+		// 后者是防止极快回复导致轮询从未捕捉到停止按钮时的保守兜底
+		if (stable && !generating && normalizeText(lastText) && (sawGenerating || waitedEnough)) {
 			return lastText;
 		}
 	}

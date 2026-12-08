@@ -371,7 +371,11 @@ export const CXProject = Project.create({
 				}
 			},
 			onrender({ panel }) {
-				if (!CommonProject.scripts.settings.cfg.answererWrappers?.length) {
+				// DeepSeek 网页答题器开关开启时视为已有可用答题器，不再提示未配置题库
+				if (
+					!CommonProject.scripts.settings.cfg.answererWrappers?.length &&
+					!CommonProject.scripts.settings.cfg.deepseekAnswererEnabled
+				) {
 					answerWrapperEmptyWarning(10);
 				}
 

@@ -259,18 +259,13 @@ export const CommonProject = Project.create({
 				/**
 				 * DeepSeek AI 网页答题器开关：
 				 * 开启后自动附加 DeepSeek 答题器，把题目经 GM 存储桥发给
-				 * 已打开并登录的 https://chat.deepseek.com/ 页面（需安装
-				 * 仓库内的 deepseek-bridge 伴生脚本）
+				 * 已打开并登录的 https://chat.deepseek.com/ 页面（桥接应答端已内置主脚本）
 				 */
 				deepseekAnswererEnabled: {
 					label: 'DeepSeek AI 网页答题',
 					separator: '自动答题',
 					defaultValue: false,
-					attrs: { type: 'checkbox' },
-					suffixSlot: function () {
-						const span = h('span', { className: 'secondary' }, '需安装 deepseek-bridge 伴生脚本');
-						return span;
-					}
+					attrs: { type: 'checkbox' }
 				},
 				/**
 				 * 图片题优化警告的已关闭记录（题库签名列表，不在面板显示）：

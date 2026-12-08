@@ -232,7 +232,7 @@ async function sendTaskAndWait(task: DeepSeekTask, timeoutMs: number): Promise<D
 			reject(
 				new Error(
 					`DeepSeek 网页答题超时（${Math.round(timeoutMs / 1000)} 秒）。` +
-						'请确认已安装 deepseek-bridge 伴生脚本，并且 https://chat.deepseek.com/ 页面已打开且已登录。'
+						'请确认 https://chat.deepseek.com/ 页面已打开且已登录。'
 				)
 			);
 		}, timeoutMs);
@@ -323,8 +323,8 @@ function buildBatchPrompt(questions: DeepSeekQuestion[]): string {
 
 // ======================= 请求合并窗口（Promise pending 池） =======================
 
-/** 请求合并窗口时长：窗口内到达的题目合并成一个 DeepSeek 任务 */
-const COALESCE_WINDOW_MS = 2000;
+/** 请求合并窗口时长：窗口内到达的题目合并成一个 DeepSeek 任务（有在途批次时才等待，无在途立即发送） */
+const COALESCE_WINDOW_MS = 800;
 /** 每组最大题目数（参考 ScriptCat 9018 脚本的 5 题一组思路） */
 const BATCH_MAX_QUESTIONS = 5;
 /** 允许同时在途的最大批次数：前一慢批次不再阻塞后续题目的发送 */
