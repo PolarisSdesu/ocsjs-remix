@@ -28,6 +28,7 @@ import {
 } from '../utils/answerer-device-flow';
 import type { DeviceCodeInfo } from '../utils/answerer-device-flow';
 import { confirmRiskyAnswerWrappers } from '../utils/answer-wrapper-security';
+import { createDeepSeekAnswererWrapper, DEEPSEEK_ANSWERER_NAME } from '../utils/deepseek-answerer';
 import { initEdgeMinimize } from '../utils/edge-minimize';
 import {
 	createAnswererWrapperSection,
@@ -239,6 +240,22 @@ export const CommonProject = Project.create({
 				 */
 				disabledAnswererWrapperNames: {
 					defaultValue: [] as string[]
+				},
+				/**
+				 * DeepSeek AI 网页答题器开关：
+				 * 开启后自动附加 DeepSeek 答题器，把题目经 GM 存储桥发给
+				 * 已打开并登录的 https://chat.deepseek.com/ 页面（需安装
+				 * 仓库内的 deepseek-bridge 伴生脚本）
+				 */
+				deepseekAnswererEnabled: {
+					label: 'DeepSeek AI 网页答题',
+					separator: '自动答题',
+					defaultValue: false,
+					attrs: { type: 'checkbox' },
+					suffixSlot: function () {
+						const span = h('span', { className: 'secondary' }, '需安装 deepseek-bridge 伴生脚本');
+						return span;
+					}
 				},
 				/**
 				 * 图片题优化警告的已关闭记录（题库签名列表，不在面板显示）：
@@ -1204,6 +1221,16 @@ export const CommonProject = Project.create({
 						workOptions.answererWrappers = workOptions.answererWrappers.filter(
 							(aw) => this.cfg.disabledAnswererWrapperNames.find((daw) => daw === aw.name) === undefined
 						);
+
+						/**
+						 * 追加 DeepSeek AI 网页答题器（开关开启且未被停用时）
+						 */
+						if (
+							this.cfg.deepseekAnswererEnabled &&
+							this.cfg.disabledAnswererWrapperNames.find((daw) => daw === DEEPSEEK_ANSWERER_NAME) === undefined
+						) {
+							workOptions.answererWrappers.push(createDeepSeekAnswererWrapper());
+						}
 
 						return workOptions;
 					},

@@ -12,6 +12,11 @@ import { $ui, $message, MessageElement, Script, h, CommonEventEmitter, cors, $el
 import { CommonEvents, CommonProject } from '../projects/common';
 import { $console, BackgroundProject } from '../projects/background';
 import { CommonWorkOptions } from '.';
+import {
+	deepSeekAnswererHandler,
+	isDeepSeekAnswererWrapper,
+	DEEPSEEK_ANSWERER_NAME
+} from './deepseek-answerer';
 import { createIframeControlSession } from './iframe-control-bar';
 import {
 	buildAnswererEnv,
@@ -571,6 +576,29 @@ export const closeAnswerWrapperEmptyWarning = cors.defineTopFunction(() => {
 });
 
 /**
+ * 分流答题：普通题库走 HTTP 搜索（defaultAnswerWrapperHandler），
+ * DeepSeek AI 网页答题器走 GM 存储桥接，两边并行、结果合并。
+ * 单独一类失败不会影响另一类的结果。
+ */
+async function searchWithAnswerers(
+	answererWrappers: AnswererWrapper[],
+	env: Parameters<typeof defaultAnswerWrapperHandler>[1]
+): Promise<SearchInformation[]> {
+	const normalWrappers = answererWrappers.filter((aw) => !isDeepSeekAnswererWrapper(aw));
+	const deepseekWrappers = answererWrappers.filter(isDeepSeekAnswererWrapper);
+
+	const tasks: Promise<SearchInformation[]>[] = [];
+	if (normalWrappers.length) {
+		tasks.push(defaultAnswerWrapperHandler(normalWrappers, env));
+	}
+	if (deepseekWrappers.length) {
+		tasks.push(deepSeekAnswererHandler(deepseekWrappers, env));
+	}
+	const results = await Promise.all(tasks);
+	return results.flat();
+}
+
+/**
  * 创建通用的 answerer 回调，封装搜题缓存、延迟、env 构建、AI 图片建议等公共逻辑
  * @param options.titleTransform 标题转换函数，接收 (elements, ctx)，返回字符串标题
  * @param options.optionsTransform 选项转换函数（可选），接收 (elements, ctx)，返回选项文本字符串；
@@ -647,7 +675,7 @@ export function createCommonAnswerer(options: {
 					duration: 10
 				});
 			}
-			const searchInfos = await defaultAnswerWrapperHandler(options.answererWrappers, env);
+			const searchInfos = await searchWithAnswerers(options.answererWrappers, env);
 			// 将 AI 答案中的 [图片N] 占位符还原为对应图片 URL，使选项匹配可以命中图片选项。
 			// imageUrls 与实际上传的 env.images 严格同序（createImageSuggestion 单一数据源，含转换失败过滤）。
 			// 覆盖服务端未还原的场景：标题图占位符 / 选项行数不对齐 / 第三方题库。

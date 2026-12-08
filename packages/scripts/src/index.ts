@@ -22,6 +22,15 @@ export {
 	getValidDeviceFlowAccessToken
 } from './utils/answerer-device-flow';
 export type { AnswererDeviceFlowProvider, DeviceFlowTokens, DeviceCodeInfo } from './utils/answerer-device-flow';
+export {
+	createDeepSeekAnswererWrapper,
+	isDeepSeekAnswererWrapper,
+	deepSeekAnswererHandler,
+	probeDeepSeekBridge,
+	DEEPSEEK_ANSWERER_NAME,
+	DEEPSEEK_ANSWERER_URL
+} from './utils/deepseek-answerer';
+export type { DeepSeekTask, DeepSeekResult } from './utils/deepseek-answerer';
 
 export function definedProjects(): Project[] {
 	return [CXProject, CommonProject, BackgroundProject];

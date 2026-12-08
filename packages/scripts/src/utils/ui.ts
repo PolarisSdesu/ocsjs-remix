@@ -2,6 +2,7 @@
 import { h, $ui, $gm, $message, ConfigElement } from 'easy-us';
 import { request, $ } from '@ocsjs/core';
 import type { AnswererWrapper } from '@ocsjs/core';
+import { isDeepSeekAnswererWrapper, probeDeepSeekBridge } from './deepseek-answerer';
 import { $modalq } from './modal-queue';
 
 /**
@@ -91,6 +92,13 @@ export interface AnswererProbeResult {
 export async function probeAnswerer(item: AnswererWrapper, disabled: boolean): Promise<AnswererProbeResult> {
 	if (disabled) {
 		return { status: 'disabled' };
+	}
+	// DeepSeek AI 网页答题器：不走 HTTP 探测，改为桥接 ping（等 DeepSeek 页回 pong）
+	if (isDeepSeekAnswererWrapper(item)) {
+		const result = await probeDeepSeekBridge();
+		return result.ok
+			? { status: 'success', statusCode: 200, latency: result.latency }
+			: { status: 'error', error: new Error(result.error || 'DeepSeek 桥接不可用') };
 	}
 	let probeUrl: URL;
 	try {
