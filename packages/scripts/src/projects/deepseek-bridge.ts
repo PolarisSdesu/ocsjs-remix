@@ -266,7 +266,8 @@ function findSendButton(): HTMLElement | null {
 
 /** 把文本填入输入框（textarea 或 contenteditable） */
 async function fillEditor(text: string): Promise<HTMLElement> {
-	const editor = await waitFor(findEditor, 15000);
+	// interval 50ms：输入框通常早已渲染，粗轮询会让每次发送平白多等数百毫秒
+	const editor = await waitFor(findEditor, 15000, 50);
 	if (!editor) throw new Error('未找到 DeepSeek 输入框');
 	editor.focus();
 
@@ -347,14 +348,16 @@ async function uploadImages(images: string[] | undefined) {
 }
 
 async function clickSend(): Promise<boolean> {
-	// 等待发送按钮可用（上传图片期间会被禁用）
-	const button = await waitFor(() => {
-		const btn = findSendButton();
-		return btn ? btn : null;
-	}, SEND_ENABLE_TIMEOUT_MS);
-	if (button) {
-		(button as HTMLElement).click();
-		return true;
+	// 快速轮询等待发送按钮可用（框架需要数帧才把按钮从禁用态切换过来），
+	// 50ms 粒度 + 检查 disabled 属性：可用即点，不粗等、不点无效按钮
+	const end = Date.now() + SEND_ENABLE_TIMEOUT_MS;
+	while (Date.now() < end) {
+		const btn = findSendButton() as HTMLButtonElement | null;
+		if (btn && !btn.disabled) {
+			btn.click();
+			return true;
+		}
+		await sleep(50);
 	}
 	// 兜底：在编辑器里模拟回车
 	const editor = findEditor();
@@ -554,6 +557,96 @@ function buildBatchPrompt(task: BridgeTask): string {
 	return lines.join('\n');
 }
 
+// ======================= 状态悬浮窗 =======================
+
+/** 桥接运行状态（状态窗口展示用） */
+const bridgeStatus = {
+	/** 等待处理的任务数 */
+	queued: 0,
+	/** 当前任务描述（如：发送 5 题 / 等待回复中 / 空闲） */
+	current: '空闲',
+	/** 累计完成的批次数 */
+	batchesDone: 0,
+	/** 最近一批从接收到回传的耗时（ms） */
+	lastMs: 0,
+	/** 最近错误信息 */
+	error: ''
+};
+
+/** 状态窗口 DOM 引用（惰性创建） */
+let statusWindow: HTMLDivElement | null = null;
+let statusBody: HTMLDivElement | null = null;
+
+/** 状态窗口样式（内联，避免依赖 easy-us/样式资源——该页面不启动 OCS 面板） */
+const STATUS_WINDOW_STYLE: Partial<CSSStyleDeclaration> = {
+	position: 'fixed',
+	right: '16px',
+	bottom: '16px',
+	width: '240px',
+	padding: '10px 12px',
+	background: 'rgba(20, 22, 28, 0.92)',
+	color: '#e8eaf0',
+	font: '12px/1.6 system-ui, sans-serif',
+	borderRadius: '10px',
+	boxShadow: '0 4px 16px rgba(0,0,0,.35)',
+	zIndex: '2147483647',
+	userSelect: 'none',
+	pointerEvents: 'auto'
+};
+
+function createStatusWindow(): void {
+	if (statusWindow || !document.body) return;
+	const win = document.createElement('div');
+	Object.assign(win.style, STATUS_WINDOW_STYLE);
+
+	const header = document.createElement('div');
+	header.textContent = '🟢 OCS DeepSeek 桥接';
+	header.style.cssText += 'font-weight:600;margin-bottom:6px;cursor:pointer;';
+	// 点击标题收起/展开
+	header.onclick = () => {
+		const body = win.lastElementChild as HTMLDivElement | null;
+		if (body) body.style.display = body.style.display === 'none' ? '' : 'none';
+	};
+
+	const body = document.createElement('div');
+	win.append(header, body);
+	document.body.appendChild(win);
+	statusWindow = win;
+	statusBody = body;
+	renderStatusWindow();
+}
+
+function renderStatusWindow(): void {
+	if (!statusBody) return;
+	const secs = bridgeStatus.lastMs ? (bridgeStatus.lastMs / 1000).toFixed(1) : '-';
+	statusBody.replaceChildren(
+		hStatusLine(`队列: ${bridgeStatus.queued} 批 · 已完成: ${bridgeStatus.batchesDone} 批`),
+		hStatusLine(`状态: ${bridgeStatus.current}`),
+		hStatusLine(`最近批次耗时: ${secs}s`),
+		bridgeStatus.error ? hStatusLine(`⚠️ ${bridgeStatus.error}`, '#ff9c9c') : hStatusLine('')
+	);
+}
+
+function hStatusLine(text: string, color?: string): HTMLDivElement {
+	const line = document.createElement('div');
+	if (text) line.textContent = text;
+	if (color) line.style.color = color;
+	return line;
+}
+
+/** 更新桥接状态并刷新窗口（窗口尚未创建时惰性创建） */
+function setBridgeStatus(patch: Partial<typeof bridgeStatus>): void {
+	Object.assign(bridgeStatus, patch);
+	if (!statusWindow) {
+		try {
+			createStatusWindow();
+		} catch {
+			return;
+		}
+	}
+	renderStatusWindow();
+}
+
 // ======================= 任务处理 =======================
 
 /** 当前是否正在处理任务；新到达任务进入队列排队（OCS 侧允许 1-2 个批次并发在途） */
@@ -564,19 +657,24 @@ const taskQueue: BridgeTask[] = [];
 async function handleTask(task: BridgeTask) {
 	if (!task || typeof task.id !== 'string') return;
 	taskQueue.push(task);
+	setBridgeStatus({ queued: taskQueue.length });
 	if (processing) return;
 	processing = true;
 	try {
 		// 逐个消费队列：处理期间新到的任务不会丢失
 		while (taskQueue.length > 0) {
-			await processTask(taskQueue.shift()!);
+			const next = taskQueue.shift()!;
+			setBridgeStatus({ queued: taskQueue.length });
+			await processTask(next);
 		}
 	} finally {
 		processing = false;
+		setBridgeStatus({ current: '空闲', queued: taskQueue.length });
 	}
 }
 
 async function processTask(task: BridgeTask) {
+	const batchStart = Date.now();
 	try {
 		if (task.kind === 'ping') {
 			await gmSet(RESULT_KEY, { id: task.id, ok: true, answers: ['pong'] });
@@ -585,6 +683,8 @@ async function processTask(task: BridgeTask) {
 		if (task.kind !== 'question') return;
 
 		const batch = Array.isArray(task.questions) && task.questions.length > 0;
+		const count = batch ? (task.questions || []).length : 1;
+		setBridgeStatus({ current: `发送 ${count} 题中...`, error: '' });
 		const prompt = batch ? buildBatchPrompt(task) : buildPrompt(task);
 
 		/** 发送失败或解析失败重试一次（页面加载慢 / 模型输出不稳定等瞬时问题） */
@@ -595,7 +695,9 @@ async function processTask(task: BridgeTask) {
 				const sent = await clickSend();
 				if (!sent) throw new Error('未能点击发送按钮');
 
+				setBridgeStatus({ current: `等待回复（${count} 题）...` });
 				const reply = await waitReply();
+				setBridgeStatus({ current: '解析回复中...' });
 				if (batch) {
 					const results = parseBatchResults(reply, task.questions || []);
 					if (results.some((r) => r.ok) || attempt === 1) {
@@ -604,12 +706,25 @@ async function processTask(task: BridgeTask) {
 							ok: results.every((r) => r.ok),
 							results
 						});
+						bridgeStatus.batchesDone += 1;
+						setBridgeStatus({
+							batchesDone: bridgeStatus.batchesDone,
+							lastMs: Date.now() - batchStart,
+							current: `完成 ${count} 题`,
+							error: results.every((r) => r.ok) ? '' : '部分题目未解析出答案'
+						});
 						return;
 					}
 				} else {
 					const answers = parseAnswers(reply);
 					if (answers) {
 						await gmSet(RESULT_KEY, { id: task.id, ok: true, answers });
+						bridgeStatus.batchesDone += 1;
+						setBridgeStatus({
+							batchesDone: bridgeStatus.batchesDone,
+							lastMs: Date.now() - batchStart,
+							current: '完成 1 题'
+						});
 						return;
 					}
 					if (attempt === 1) {
@@ -618,6 +733,7 @@ async function processTask(task: BridgeTask) {
 							ok: false,
 							error: 'DeepSeek 回复无法解析为 JSON 答案'
 						});
+						setBridgeStatus({ error: '回复无法解析为 JSON' });
 					}
 				}
 			} catch (err) {
@@ -627,6 +743,7 @@ async function processTask(task: BridgeTask) {
 						ok: false,
 						error: (err as Error)?.message || '发送失败'
 					});
+					setBridgeStatus({ error: (err as Error)?.message || '发送失败' });
 				}
 				await sleep(1500);
 			}
@@ -644,6 +761,12 @@ async function processTask(task: BridgeTask) {
  */
 export function startDeepSeekBridge() {
 	console.log('[OCS-DS] DeepSeek 桥接已启动（ocsjs-remix 内置）');
+	// 启动即显示状态窗口（队列/耗时可视化；DOM 未就绪时由首次任务惰性创建）
+	try {
+		createStatusWindow();
+	} catch {
+		/* 页面尚在初始化，首个任务到达时再创建 */
+	}
 	// 启动时清掉可能残留的旧任务，避免脚本更新刷新页面后误答旧题
 	gmSet(TASK_KEY, null);
 	watchKey(TASK_KEY, (task) => {
