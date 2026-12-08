@@ -347,25 +347,33 @@ async function uploadImages(images: string[] | undefined) {
 	}
 }
 
+/** 读取编辑器当前文本（textarea 用 value，contenteditable 用 innerText） */
+function readEditorValue(editor: HTMLElement): string {
+	if (editor instanceof HTMLTextAreaElement) return editor.value;
+	return editor.innerText || '';
+}
+
 async function clickSend(): Promise<boolean> {
-	// 快速轮询等待发送按钮可用（框架需要数帧才把按钮从禁用态切换过来），
-	// 50ms 粒度 + 检查 disabled 属性：可用即点，不粗等、不点无效按钮
-	const end = Date.now() + SEND_ENABLE_TIMEOUT_MS;
-	while (Date.now() < end) {
+	const deadline = Date.now() + SEND_ENABLE_TIMEOUT_MS;
+	/** 按钮点击持续无效超过该时长后，切换为纯回车发送（防选择器误配到不可用的假按钮） */
+	const enterOnlyAfter = Date.now() + 2000;
+	while (Date.now() < deadline) {
+		const editor = findEditor();
 		const btn = findSendButton() as HTMLButtonElement | null;
-		if (btn && !btn.disabled) {
+		if (btn && !btn.disabled && Date.now() < enterOnlyAfter) {
 			btn.click();
+		} else if (editor) {
+			// 按钮未就绪或点击无效：直接回车兜底（DeepSeek 支持回车发送）
+			editor.dispatchEvent(
+				new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true })
+			);
+		}
+		// 以"输入框被清空"作为发送成功信号（发送后 DeepSeek 会清空编辑器），
+		// 避免误点无效按钮后傻等完整超时
+		await sleep(150);
+		if (editor && !normalizeText(readEditorValue(editor))) {
 			return true;
 		}
-		await sleep(50);
-	}
-	// 兜底：在编辑器里模拟回车
-	const editor = findEditor();
-	if (editor) {
-		editor.dispatchEvent(
-			new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true })
-		);
-		return true;
 	}
 	return false;
 }
@@ -690,12 +698,17 @@ async function processTask(task: BridgeTask) {
 		/** 发送失败或解析失败重试一次（页面加载慢 / 模型输出不稳定等瞬时问题） */
 		for (let attempt = 0; attempt < 2; attempt += 1) {
 			try {
+				const tFill = Date.now();
 				await fillEditor(prompt);
 				await uploadImages(task.images);
+				const fillMs = Date.now() - tFill;
+
+				const tSend = Date.now();
 				const sent = await clickSend();
+				const sendMs = Date.now() - tSend;
 				if (!sent) throw new Error('未能点击发送按钮');
 
-				setBridgeStatus({ current: `等待回复（${count} 题）...` });
+				setBridgeStatus({ current: `回复中...（填入 ${fillMs}ms · 发送 ${sendMs}ms）` });
 				const reply = await waitReply();
 				setBridgeStatus({ current: '解析回复中...' });
 				if (batch) {
