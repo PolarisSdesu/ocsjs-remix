@@ -1784,9 +1784,13 @@ const CXAnalyses = {
 		return new Promise<any[]>((resolve) => {
 			/** 命中或超时后结束观察，避免常驻监听浪费 CPU */
 			let observer: MutationObserver | undefined;
+			let to: ReturnType<typeof setTimeout> | undefined;
 			let settled = false;
 			const stop = () => {
-				clearTimeout(to);
+				if (to !== undefined) {
+					clearTimeout(to);
+					to = undefined;
+				}
 				observer?.disconnect();
 			};
 			const check = () => {
@@ -1814,7 +1818,7 @@ const CXAnalyses = {
 					observer = undefined;
 				}
 			}
-			const to = setTimeout(() => {
+			to = setTimeout(() => {
 				settled = true;
 				stop();
 				resolve([]);

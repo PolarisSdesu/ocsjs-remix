@@ -33,7 +33,9 @@ dotenv.config();
 export default defineConfig({
 	esbuild: {
 		/** 保留中文等非 ASCII 字符原样输出，避免压缩后乱码 */
-		charset: 'utf8'
+		charset: 'utf8',
+		/** 保留类名/函数名：OCSWorker 等类名可能被运行时按名引用，且与 scripts 包产物保持一致 */
+		keepNames: true
 	},
 	build: {
 		/** 取消css代码分离 */

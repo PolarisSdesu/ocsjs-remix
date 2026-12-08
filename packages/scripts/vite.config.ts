@@ -37,7 +37,10 @@ export default defineConfig({
 		}
 	},
 	esbuild: {
-		charset: 'utf8'
+		charset: 'utf8',
+		/** easy-us 通过类名推导自定义元素标签名（如 ConfigElement → config-element），
+		 * 压缩混淆会使其变成非法标签名（如 "uu"）导致 customElements.define 抛错、面板无法创建 */
+		keepNames: true
 	},
 	build: {
 		/** 取消css代码分离 */

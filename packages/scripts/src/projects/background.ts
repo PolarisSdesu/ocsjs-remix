@@ -1635,8 +1635,10 @@ export const $console: Console = new Proxy({} as Console, {
 				return;
 			}
 
-			// 防抖期间连续日志需基于工作数组累积（cfg 缓存值尚未更新，直接读会丢失中间日志）
-			let logs = latestConsoleLogs ?? BackgroundProject.scripts.console.cfg.logs;
+			// 防抖期间连续日志需基于工作数组累积（cfg 缓存值尚未更新，直接读会丢失中间日志）。
+			// official 版不注册 BackgroundProject，其 console 脚本未启动、cfg.logs 为 undefined，
+			// 此时退化为纯内存累积（防抖后写 cfg 也无害），保证日志调用永不抛错
+			let logs = latestConsoleLogs ?? BackgroundProject.scripts.console.cfg.logs ?? [];
 			if (logs.length > 50) {
 				logs = logs.slice(-50);
 			}
