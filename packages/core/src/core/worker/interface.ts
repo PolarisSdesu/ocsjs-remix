@@ -236,6 +236,11 @@ export interface WorkOptions<E extends RawElements> {
 	work: DefaultWork<E> | CustomWork<E>;
 	/** 多线程数量（个） */
 	thread?: number;
+	/**
+	 * 搜题硬超时（秒），默认为题库请求超时（AnswerWrapperHandlerConfig.timeout_seconds）+ 10 秒缓冲。
+	 * 消费方可配置更大值覆盖（如题库普遍较慢的场景），不会低于题库请求超时。
+	 */
+	searchTimeoutSeconds?: number;
 	/** 分隔符 */
 	answerSeparators?: string[];
 	/**

@@ -176,22 +176,45 @@ export async function defaultAnswerWrapperHandler(
 					throw new Error('不支持的请求方式');
 				}
 
-				// 发送请求
-				const responseData = await Promise.race([
-					request(url.toString(), {
-						method,
-						// contentType: 历史遗留的命名问题
-						responseType: responseType || contentType,
-						data: requestData,
-						type,
-						// headers 已是本次调用的私有拷贝（见上方 temp 浅拷贝），直接传递
-						headers
-					}),
-					$.sleep((AnswerWrapperHandlerConfig.timeout_seconds ?? 60) * 1000)
-				]);
-				if (responseData === undefined) {
-					throw new Error('题库请求超时，可能是题库问题，或者请检查网络或者重试。');
+				// 发送请求：网络错误/超时做指数退避重试（1s、2s）。
+			// 重试仅针对网络层失败（连接失败/超时）；handler 返回空结果是业务结果（题库确实没这道题），不重试。
+			let responseData: any;
+			let requestError: any;
+			const maxAttempts = 3;
+			for (let attempt = 0; attempt < maxAttempts; attempt++) {
+				try {
+					const res = await Promise.race([
+						request(url.toString(), {
+							method,
+							// contentType: 历史遗留的命名问题
+							responseType: responseType || contentType,
+							data: requestData,
+							type,
+							// headers 已是本次调用的私有拷贝（见上方 temp 浅拷贝），直接传递
+							headers,
+							// 超时由 request 内部真正取消底层连接（AbortController / GM timeout）
+							timeoutMs: (AnswerWrapperHandlerConfig.timeout_seconds ?? 60) * 1000
+						}),
+						// 双保险：request 自身取消失败时仍由外层兜底
+						$.sleep((AnswerWrapperHandlerConfig.timeout_seconds ?? 60) * 1000)
+					]);
+					if (res === undefined) {
+						throw new Error('题库请求超时，可能是题库问题，或者请检查网络或者重试。');
+					}
+					responseData = res;
+					requestError = undefined;
+					break;
+				} catch (error) {
+					requestError = error;
+					if (attempt < maxAttempts - 1) {
+						// 指数退避：1s、2s
+						await $.sleep(1000 * 2 ** attempt);
+					}
 				}
+			}
+			if (requestError !== undefined) {
+				throw requestError;
+			}
 
 				/** 从 handler 获取搜索到的题目和回答 */
 

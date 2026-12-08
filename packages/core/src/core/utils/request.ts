@@ -19,6 +19,12 @@ export function request<T extends 'json' | 'text'>(
 		 * 不传时保持原行为（GM 分支仅 200 resolve，fetch 分支不校验状态码）。
 		 */
 		anyStatus?: boolean;
+		/**
+		 * 请求超时（毫秒）：超时后真正取消底层连接（fetch 用 AbortController abort，
+		 * GM_xmlhttpRequest 用自带 timeout + ontimeout），而不是只在外层 Promise.race 放弃等待
+		 * ——后者连接仍挂着，题库慢时会累积大量僵死连接拖垮页面。
+		 */
+		timeoutMs?: number;
 	}
 ): Promise<T extends 'json' ? any : string> {
 	return new Promise((resolve, reject) => {
@@ -45,6 +51,10 @@ export function request<T extends 'json' | 'text'>(
 						data: requestData,
 						headers: Object.keys(headers).length ? headers : undefined,
 						responseType: responseType === 'json' ? 'json' : undefined,
+						timeout: opts.timeoutMs,
+						ontimeout: () => {
+							reject(new Error('题库请求超时，底层连接已取消。'));
+						},
 						onload: (response) => {
 							if (opts.anyStatus) {
 								resolve({ status: response.status, responseText: response.responseText || '' } as any);
@@ -75,8 +85,22 @@ export function request<T extends 'json' | 'text'>(
 			} else {
 				const fet: typeof fetch = env === 'node' ? require('node-fetch').default : fetch;
 
-				fet(url, { body: method === 'post' ? JSON.stringify(data) : undefined, method, headers })
+				// 超时真正取消底层连接：AbortController abort 掉挂起的请求，而不是外层 race 后放任连接挂着
+				const controller = opts.timeoutMs !== undefined ? new AbortController() : undefined;
+				const abortTimer =
+					controller !== undefined ? setTimeout(() => controller.abort(), opts.timeoutMs) : undefined;
+
+				fet(url, {
+					body: method === 'post' ? JSON.stringify(data) : undefined,
+					method,
+					headers,
+					// @ts-ignore node-fetch v2 也支持 signal
+					signal: controller?.signal
+				})
 					.then((response) => {
+						if (abortTimer !== undefined) {
+							clearTimeout(abortTimer);
+						}
 						if (opts.anyStatus) {
 							response
 								.text()
@@ -92,7 +116,14 @@ export function request<T extends 'json' | 'text'>(
 						}
 					})
 					.catch((error) => {
-						reject(new Error(error));
+						if (abortTimer !== undefined) {
+							clearTimeout(abortTimer);
+						}
+						if ((error as any)?.name === 'AbortError') {
+							reject(new Error('题库请求超时，底层连接已取消。'));
+						} else {
+							reject(new Error(error));
+						}
 					});
 			}
 		} catch (error) {

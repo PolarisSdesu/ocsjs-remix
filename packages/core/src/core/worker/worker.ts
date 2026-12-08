@@ -13,7 +13,7 @@ import {
 } from './interface';
 import { createDefaultQuestionResolver } from './question.resolver';
 import { defaultWorkTypeResolver } from './utils';
-import { AnswerWrapperHandlerConfig } from '../answer-wrapper';
+import { AnswerWrapperHandlerConfig, SearchInformation } from '../answer-wrapper';
 
 /**
  * 自动答题器， 传入一些指定的配置， 就可以进行自动答题。
@@ -29,8 +29,12 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 	isStop = false;
 	totalQuestionCount = 0;
 
-	/** 元素观察器定时器（root 消失检测） */
+	/** 元素观察器定时器（root 消失检测，元素数组 root 的轮询兜底） */
 	private rootObserverTimer?: ReturnType<typeof setInterval>;
+	/** root 消失检测的 MutationObserver（字符串选择器 root，事件驱动） */
+	private rootObserver?: MutationObserver;
+	/** root 已缺失但尚未判定丢失时的一次性复查定时器 */
+	private rootLostTimer?: ReturnType<typeof setTimeout>;
 	/** root 开始持续消失的时间戳（未消失为 undefined） */
 	private rootLostSince?: number;
 
@@ -57,44 +61,84 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 	 * 场景：location.hash 更新 / SPA 页面切换后，脚本沙盒不会被重置，
 	 * 答题程序仍在运行但操作的是已脱离文档的旧元素，此时必须自动关闭。
 	 *
-	 * 判定方式（间隔轮询）：
-	 * - root 为字符串选择器：document.querySelector(root) 是否存在
-	 * - root 为元素数组：每次检测重新读取数组内容（支持消费方原地刷新数组），
-	 *   任一元素 isConnected 即视为存活
+	 * 判定方式：
+	 * - root 为字符串选择器：优先用 MutationObserver 监听 document 的 childList+subtree 变化，
+	 *   变化回调里只查 querySelector 是否存在（开销极小），命中判定后立即 disconnect；
+	 *   空闲期间零轮询（相比 setInterval 轮询省去每秒一次的 querySelector）。
+	 * - root 为元素数组：每次检测需重新读取数组内容（支持消费方原地刷新数组），MutationObserver
+	 *   无法感知"元素自身 isConnected 变化"，故保留轮询；isStop 暂停期间跳过检测。
 	 * 持续消失超过 lostTimeoutMs 才判定丢失，防止框架重渲染/正常切题时
 	 * 元素瞬时脱离文档导致的误判。
 	 */
 	private startRootObserver() {
 		const cfg = this.opts.rootObserver;
-		if (!cfg?.enabled || this.rootObserverTimer !== undefined) {
+		if (!cfg?.enabled || (this.rootObserverTimer !== undefined || this.rootObserver !== undefined)) {
 			return;
 		}
 		const interval = cfg.checkIntervalMs ?? 1000;
 		const lostTimeout = cfg.lostTimeoutMs ?? 1000;
-		this.rootObserverTimer = setInterval(() => {
+
+		/** 判定 root 丢失的公共逻辑（MO 与轮询共用） */
+		const handleRootLost = () => {
+			this.stopRootObserver();
+			cfg.onRootLost?.();
+			if (!this.isClose) {
+				$message.warn({
+					content: '⚠️ 题目元素已从页面消失（页面可能已跳转或刷新），答题程序已自动关闭。',
+					duration: 0
+				});
+			}
+			this.emit('close');
+		};
+
+		/** 检测 root 是否存活，并推进丢失计时 */
+		const checkAlive = () => {
 			if (this.isClose) {
 				this.stopRootObserver();
-				return;
+				return false;
+			}
+			// 暂停期间不推进丢失计时（答题暂停时用户可能主动切换了页面内容）
+			if (this.isStop) {
+				this.rootLostSince = undefined;
+				return true;
 			}
 			const alive =
 				typeof this.opts.root === 'string' ? !!$qs(this.opts.root) : this.opts.root.some((el) => el.isConnected);
 			if (alive) {
 				this.rootLostSince = undefined;
-				return;
+				return true;
 			}
 			this.rootLostSince ??= Date.now();
 			if (Date.now() - this.rootLostSince >= lostTimeout) {
-				this.stopRootObserver();
-				cfg.onRootLost?.();
-				if (!this.isClose) {
-					$message.warn({
-						content: '⚠️ 题目元素已从页面消失（页面可能已跳转或刷新），答题程序已自动关闭。',
-						duration: 0
-					});
-				}
-				this.emit('close');
+				handleRootLost();
+				return false;
 			}
-		}, interval);
+			return true;
+		};
+
+		if (typeof this.opts.root === 'string') {
+			// 字符串选择器：MutationObserver 事件驱动，仅 DOM 变化时才检测
+			const observer = new MutationObserver(() => {
+				if (checkAlive()) {
+					// 尚未判定丢失但 root 已缺失：安排一次丢失时限后的复查
+					// （若之后不再有任何 DOM 变化，MO 不会再次触发，需要主动复查兜底）
+					if (this.rootLostSince !== undefined && this.rootLostTimer === undefined) {
+						this.rootLostTimer = setTimeout(() => {
+							this.rootLostTimer = undefined;
+							checkAlive();
+						}, lostTimeout);
+					}
+				}
+			});
+			this.rootObserver = observer;
+			observer.observe(document, { childList: true, subtree: true });
+			// MO 只在变化时触发：启动时立即检测一次，覆盖启动时 root 就已缺失的场景
+			if (!checkAlive()) {
+				return;
+			}
+		} else {
+			this.rootObserverTimer = setInterval(() => checkAlive(), interval);
+		}
 	}
 
 	/** 停止元素观察器 */
@@ -102,6 +146,14 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 		if (this.rootObserverTimer !== undefined) {
 			clearInterval(this.rootObserverTimer);
 			this.rootObserverTimer = undefined;
+		}
+		if (this.rootObserver !== undefined) {
+			this.rootObserver.disconnect();
+			this.rootObserver = undefined;
+		}
+		if (this.rootLostTimer !== undefined) {
+			clearTimeout(this.rootLostTimer);
+			this.rootLostTimer = undefined;
 		}
 		this.rootLostSince = undefined;
 	}
@@ -198,7 +250,7 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 			try {
 				/** 检查是否暂停中 */
 				if (this.isStop) {
-					await waitForContinuate(() => this.isStop);
+					await waitForContinuate(this);
 				}
 
 				/** 标记正在搜题并回调（供结果面板为该序号显示转圈等待动画） */
@@ -255,10 +307,16 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 				return;
 			}
 			return new Promise<void>((resolve, reject) => {
-				// 超时兜底：搜题线程挂起（如题库无响应）时不至于永久阻塞
-				const timeout = setTimeout(() => {
-					reject(new Error('答题超时！'));
-				}, (AnswerWrapperHandlerConfig.timeout_seconds + 10) * 1000);
+				// 超时兜底：搜题线程挂起（如题库无响应）时不至于永久阻塞。
+			// 默认为题库请求超时 + 10 秒缓冲（与历史行为一致）；消费方可通过 searchTimeoutSeconds 配置更大值，
+			// 与题库请求超时 + 缓冲取最大，保证硬超时始终覆盖底层请求超时。
+			const timeoutSeconds = Math.max(
+				this.opts.searchTimeoutSeconds ?? AnswerWrapperHandlerConfig.timeout_seconds + 10,
+				AnswerWrapperHandlerConfig.timeout_seconds + 10
+			);
+			const timeout = setTimeout(() => {
+				reject(new Error('答题超时！'));
+			}, timeoutSeconds * 1000);
 				// 注册搜题完成通知，替代原 setInterval 轮询
 				result.notifyRequested = () => {
 					clearTimeout(timeout);
@@ -283,7 +341,7 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 				try {
 					/** 检查是否暂停中 */
 					if (this.isStop) {
-						await waitForContinuate(() => this.isStop);
+						await waitForContinuate(this);
 					}
 					/** 等待搜题完毕 */
 					await waitForRequested(result);
@@ -354,25 +412,57 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 		const requestThreadHandler = async () => {
 			/** 线程锁 */
 			const locks: number[] = [];
+			/** 等待锁的队列：锁不足时排队，释放时直接唤醒队首，替代 setInterval 轮询 */
+			const lockWaiters: {
+				resolve: (lock: number) => void;
+				reject: (err: Error) => void;
+				timer?: ReturnType<typeof setTimeout>;
+			}[] = [];
 
 			const waitForLock = () => {
 				return new Promise<number>((resolve, reject) => {
-					const interval = setInterval(() => {
-						if (locks.length > 0) {
-							const lock = locks.shift();
-							if (lock) {
-								resolve(lock);
-								clearInterval(interval);
-								clearTimeout(timeout);
+					// 立即获取空闲锁
+					const lock = locks.shift();
+					if (lock !== undefined) {
+						resolve(lock);
+						return;
+					}
+					const waiter: {
+						resolve: (lock: number) => void;
+						reject: (err: Error) => void;
+						timer?: ReturnType<typeof setTimeout>;
+					} = {
+						resolve: (lock: number) => {
+							if (waiter.timer !== undefined) {
+								clearTimeout(waiter.timer);
+								waiter.timer = undefined;
 							}
+							resolve(lock);
+						},
+						reject: (err: Error) => {
+							// 超时路径清理：从队列移除自身，防止释放锁时唤醒已超时的等待者
+							const i = lockWaiters.indexOf(waiter);
+							if (i !== -1) {
+								lockWaiters.splice(i, 1);
+							}
+							reject(err);
 						}
-					}, 100);
-
-					const timeout = setTimeout(() => {
-						clearInterval(interval);
-						reject(new Error('获取线程锁超时！'));
+					};
+					waiter.timer = setTimeout(() => {
+						waiter.reject(new Error('获取线程锁超时！'));
 					}, 3 * 60 * 1000);
+					lockWaiters.push(waiter);
 				});
+			};
+
+			/** 释放锁：优先唤醒等待队列队首（锁直接移交，零轮询），队列空才归还锁池 */
+			const releaseLock = (lock: number) => {
+				const waiter = lockWaiters.shift();
+				if (waiter) {
+					waiter.resolve(lock);
+				} else {
+					locks.push(lock);
+				}
 			};
 
 			const requestThreads: Function[] = [];
@@ -395,7 +485,7 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 								const lock = await waitForLock();
 								await thread();
 								requestFinished++;
-								locks.push(lock);
+								releaseLock(lock);
 							}
 						}
 					} catch (err) {
@@ -480,30 +570,23 @@ export class CustomOCSWorker extends CommonEventEmitter<WorkerEvents> {
 		}
 		const results: SimplifyWorkResult[] = [];
 
-		for (let index = 0; index < questions.length; index++) {
-			/** 强行关闭 */
-			if (this.isClose === true) {
-				this.isRunning = false;
-				return;
-			}
-			/** 检查是否暂停中 */
-			if (this.isStop) {
-				await waitForContinuate(() => this.isStop);
-			}
-
-			const question = questions[index];
+		/** 初始化某题的结果占位 */
+		const initResult = (index: number) => {
 			results[index] = {
-				question: question.text,
+				question: questions[index].text,
 				requested: false,
 				resolved: false,
 				searchInfos: [],
-				type: question.type,
+				type: questions[index].type,
 				finish: false,
 				error: ''
 			};
+		};
 
+		/** 搜题单题任务：把结果写入 results[index]，搜题失败也记录在结果中（返回 undefined 表示跳过答题） */
+		const doSearch = async (index: number): Promise<SearchInformation[] | undefined> => {
 			try {
-				const infos = await this.opts.answerer(question.text);
+				const infos = await this.opts.answerer(questions[index].text);
 				results[index].searchInfos = infos.map((i) => ({
 					name: i.name,
 					homepage: i.homepage,
@@ -512,7 +595,43 @@ export class CustomOCSWorker extends CommonEventEmitter<WorkerEvents> {
 				}));
 				results[index].requested = true;
 				this.opts.onResultsUpdate?.(results[index], index, results);
+				return infos;
+			} catch (err) {
+				results[index].requested = true;
+				results[index].resolved = false;
+				results[index].finish = true;
+				results[index].error = err instanceof Error ? err.message : String(err);
+				this.opts.onResultsUpdate?.(results[index], index, results);
+				return undefined;
+			}
+		};
 
+		/**
+		 * 下一题的搜题任务：与当前题的答题 resolver、间隔 sleep 并行执行，
+		 * 参考 OCSWorker 主类的搜题/答题双线程结构，消除"搜题→答题→sleep"完全串行的空转等待。
+		 */
+		let pendingSearch: Promise<SearchInformation[] | undefined> | undefined;
+
+		for (let index = 0; index < questions.length; index++) {
+			/** 强行关闭 */
+			if (this.isClose === true) {
+				this.isRunning = false;
+				return;
+			}
+			/** 检查是否暂停中 */
+			if (this.isStop) {
+				await waitForContinuate(this);
+			}
+
+			if (results[index] === undefined) {
+				// 预取被暂停/关闭跳过时结果占位可能尚未初始化，此处兜底
+				initResult(index);
+			}
+			const infos =
+				index === 0 || pendingSearch === undefined ? await doSearch(index) : await pendingSearch;
+			pendingSearch = undefined;
+
+			if (infos !== undefined) {
 				try {
 					const resolved = await this.opts.resolver(infos);
 					results[index].finish = resolved.finish;
@@ -524,12 +643,12 @@ export class CustomOCSWorker extends CommonEventEmitter<WorkerEvents> {
 					results[index].resolved = true;
 				}
 				this.opts.onResultsUpdate?.(results[index], index, results);
-			} catch (err) {
-				results[index].requested = true;
-				results[index].resolved = false;
-				results[index].finish = true;
-				results[index].error = err instanceof Error ? err.message : String(err);
-				this.opts.onResultsUpdate?.(results[index], index, results);
+			}
+
+			// 当前题答题完毕后立刻启动下一题搜题，与间隔 sleep 并行
+			if (index + 1 < questions.length && !this.isClose && !this.isStop) {
+				initResult(index + 1);
+				pendingSearch = doSearch(index + 1);
 			}
 
 			await $.sleep(this.opts.period);
@@ -537,15 +656,31 @@ export class CustomOCSWorker extends CommonEventEmitter<WorkerEvents> {
 	}
 }
 
-async function waitForContinuate(isStopping: () => boolean) {
-	if (isStopping()) {
-		await new Promise<void>((resolve, reject) => {
-			const interval = setInterval(() => {
-				if (isStopping() === false) {
-					clearInterval(interval);
-					resolve();
-				}
-			}, 200);
-		});
+/**
+ * 等待答题继续（事件驱动）：暂停中时监听 continuate 事件，触发后即刻唤醒，
+ * 替代原 200ms setInterval 轮询。监听器在触发/关闭时移除，避免泄漏。
+ */
+async function waitForContinuate(
+	worker: CommonEventEmitter<WorkerEvents> & { isStop: boolean; isClose: boolean }
+) {
+	if (!worker.isStop || worker.isClose) {
+		return;
 	}
+	await new Promise<void>((resolve) => {
+		const onContinuate = () => {
+			cleanup();
+			resolve();
+		};
+		// 暂停期间被强行关闭也要唤醒，否则 Promise 永久挂起且监听器泄漏
+		const onClose = () => {
+			cleanup();
+			resolve();
+		};
+		const cleanup = () => {
+			worker.off('continuate', onContinuate);
+			worker.off('close', onClose);
+		};
+		worker.on('continuate', onContinuate);
+		worker.on('close', onClose);
+	});
 }
