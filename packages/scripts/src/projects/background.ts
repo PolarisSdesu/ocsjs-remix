@@ -121,16 +121,76 @@ const byteLengthOf = (text: string) => new TextEncoder().encode(text).length;
  * - 不使用 easy-us change-handle（1.1.3 已 token 化，但缓存为纯按需读，直接 notify:false 跳过通知）
  * - 非 GM 环境自动降级为内存 tab（MemoryStoreProvider）
  *
- * 【并发说明】写路径为 getTab → 合并 → setTab 的整 tab 读改写，多 frame 并发可能
+ * 【并发说明】写路径为 内存副本 → 合并 → setTab（2s 防抖）的读改写，多 frame 并发可能
  * 丢失个别缓存条目；缓存是机会性数据，丢失仅意味着下次重新搜题，可接受。
  */
 const QUESTION_CACHE_TAB_KEY = 'background.data.question-caches';
 
+/**
+ * 题库缓存内存副本：进程内 Map 式缓存，首次访问读取 tab 域存储，写入 2s 防抖批量写回。
+ * 每次搜题/入库都全量反序列化 tab 存储（此前 getTab 即 JSON.parse 整个数组）是高频热点，
+ * 内存化后读路径零反序列化，写路径合并防抖。对外方法签名不变。
+ *
+ * 【并发说明】防抖期间跨 frame 为“最后写者胜出”，极端情况可能丢失个别缓存条目；
+ * 缓存是机会性数据，丢失仅意味着下次重新搜题，可接受。
+ */
+let latestQuestionCaches: QuestionCache[] | undefined;
+const persistQuestionCaches = debounce(() => {
+	if (latestQuestionCaches) {
+		$store.setTab(QUESTION_CACHE_TAB_KEY, latestQuestionCaches, { notify: false });
+	}
+}, 2000);
+
+/** 获取题库缓存（带内存缓存，首次读取 tab 域存储） */
+const getQuestionCaches = async (): Promise<QuestionCache[]> => {
+	if (!latestQuestionCaches) {
+		latestQuestionCaches = ((await $store.getTab(QUESTION_CACHE_TAB_KEY)) as QuestionCache[]) || [];
+	}
+	return latestQuestionCaches;
+};
+
+/** 请求记录 tab 域存储键（介质选型同题库缓存，见上方说明） */
+const REQUEST_LIST_TAB_KEY = 'background.data.request-list';
+/** 请求记录响应体/请求体的存储截断上限：完整内容仅 console 输出，避免大响应体放大 GM 序列化开销 */
+const REQUEST_BODY_MAX_CHARS = 4 * 1024;
+
+/**
+ * 请求记录内存副本：首次访问读取 tab 域存储，写入 2s 防抖批量写回。
+ * 此前每条请求都对整表 JSON.parse(JSON.stringify(...)) 深拷贝并直写 GM 主存储，
+ * 且保存完整响应体，是全项目最大的写放大热点。
+ */
+let latestRequestList: RequestList | undefined;
+const persistRequestList = debounce(() => {
+	if (latestRequestList) {
+		$store.setTab(REQUEST_LIST_TAB_KEY, latestRequestList, { notify: false });
+	}
+}, 2000);
+
+/** 获取请求记录（带内存缓存，首次读取 tab 域存储） */
+const getLatestRequestList = async (): Promise<RequestList> => {
+	if (!latestRequestList) {
+		latestRequestList = ((await $store.getTab(REQUEST_LIST_TAB_KEY)) as RequestList) || [];
+	}
+	return latestRequestList;
+};
+
+/** 截断超长文本用于存储（完整内容仅 console 输出） */
+const truncateForStore = (value: any) => {
+	if (value == null) {
+		return value;
+	}
+	const text = typeof value === 'string' ? value : String(value);
+	return text.length > REQUEST_BODY_MAX_CHARS ? text.slice(0, REQUEST_BODY_MAX_CHARS) : text;
+};
+
 /** 合并新条目到缓存数组（去重 + 200 条截断 + 1MB 总量尾剔除，原地修改） */
 function mergeQuestionCaches(caches: QuestionCache[], items: QuestionCache[]) {
+	// 去重：用 Set 键（title+answer）代替逐条 find，O(n²) → O(n)
+	const existing = new Set(caches.map((c) => c.title + '\x00' + c.answer));
 	for (const item of items) {
-		// 去重
-		if (caches.find((c) => c.title === item.title && c.answer === item.answer) === undefined) {
+		const key = item.title + '\x00' + item.answer;
+		if (!existing.has(key)) {
+			existing.add(key);
 			caches.unshift(item);
 		}
 	}
@@ -178,6 +238,7 @@ function onDevtoolsOpen(callback: () => void) {
 		if (triggered) return;
 		triggered = true;
 		window.removeEventListener('keydown', onKeydown, true);
+		window.removeEventListener('resize', detectViewport);
 		clearInterval(timer);
 		callback();
 	};
@@ -199,14 +260,18 @@ function onDevtoolsOpen(callback: () => void) {
 		}
 	});
 
-	const timer = setInterval(() => {
-		// 方式二：dock 模式视口差值检测（阈值 160px）
+	// 方式二：dock 模式视口差值检测（阈值 160px）。
+	// 以 resize 事件驱动为主（打开工具导致布局变化必然触发 resize），仅保留 5s 低频定时器兜底
+	// 覆盖个别环境 resize 事件不可靠的情况，避免原先 1s 常驻轮询的持续开销
+	const detectViewport = () => {
 		const widthDiff = window.outerWidth - window.innerWidth;
 		const heightDiff = window.outerHeight - window.innerHeight;
 		if (widthDiff > 160 || heightDiff > 160) {
 			trigger();
 		}
-	}, 1000);
+	};
+	window.addEventListener('resize', detectViewport);
+	const timer = setInterval(detectViewport, 5000);
 }
 
 /** 后台进程，处理与PC软件端的通讯，以及其他后台操作 */
@@ -277,22 +342,42 @@ export const BackgroundProject = Project.create({
 				return {
 					renderLogs: () => {
 						if (this.panel) {
-							const div = h('div', { className: 'card console' });
-
-							const logs = this.cfg.logs.map((log) => createLog(log));
-							if (logs.length) {
-								div.replaceChildren(...logs);
-							} else {
-								div.replaceChildren(
-									h('div', '暂无任何日志', (div) => {
-										div.style.textAlign = 'center';
-									})
-								);
+							const logs = this.cfg.logs;
+							// 增量渲染：复用已有卡片容器，仅 append 上次未展示的新日志，
+							// 避免每条日志都全量 replaceChildren 重建整个面板
+							let div = this.panel.body.querySelector('div.card.console') as HTMLElement | null;
+							if (!div) {
+								div = h('div', { className: 'card console' });
+								this.panel?.body.replaceChildren(div);
 							}
 
-							this.panel?.body.replaceChildren(div);
+							// 数组被截断（仅保留最近 50 条）导致 DOM 与数据错位时，回退全量重绘
+							if (logs.length < renderedConsoleLogCount) {
+								renderedConsoleLogCount = 0;
+								div.replaceChildren();
+							}
+
+							if (logs.length === 0) {
+								renderedConsoleLogCount = 0;
+								div.replaceChildren(
+									h('div', '暂无任何日志', (el) => {
+										el.style.textAlign = 'center';
+									})
+								);
+								return;
+							}
+
+							// 从空状态进入：移除占位提示
+							if (renderedConsoleLogCount === 0) {
+								div.replaceChildren();
+							}
+
+							const newLogs = logs.slice(renderedConsoleLogCount).map((log) => createLog(log));
+							div.append(...newLogs);
+							renderedConsoleLogCount = logs.length;
+
 							setTimeout(() => {
-								logs[logs.length - 1]?.scrollIntoView();
+								newLogs[newLogs.length - 1]?.scrollIntoView();
 							}, 10);
 						}
 					}
@@ -345,9 +430,9 @@ export const BackgroundProject = Project.create({
 							return;
 						}
 
-						const caches: QuestionCache[] = (await $store.getTab(QUESTION_CACHE_TAB_KEY)) || [];
+						const caches = await getQuestionCaches();
 						mergeQuestionCaches(caches, items);
-						await $store.setTab(QUESTION_CACHE_TAB_KEY, caches, { notify: false });
+						persistQuestionCaches();
 					},
 					addQuestionCacheFromWorkResult(swr: SimplifyWorkResult[]) {
 						BackgroundProject.scripts.data.methods.addQuestionCache(
@@ -383,8 +468,8 @@ export const BackgroundProject = Project.create({
 							return await whenSearchEmpty();
 						}
 
-						// tab 域存储：任意 frame 直接读取，无需 cors 路由
-						const caches: QuestionCache[] = (await $store.getTab(QUESTION_CACHE_TAB_KEY)) || [];
+						// tab 域存储：任意 frame 直接读取，无需 cors 路由（进程内内存缓存，读路径零反序列化）
+						const caches = await getQuestionCaches();
 						const results = findInQuestionCaches(caches, title);
 
 						if (results.length === 0) {
@@ -396,8 +481,8 @@ export const BackgroundProject = Project.create({
 					 * 展示题库缓存管理弹窗
 					 */
 					showQuestionCaches: async () => {
-						// tab 域存储：任意 frame 直接读取
-						const questionCaches: QuestionCache[] = (await $store.getTab(QUESTION_CACHE_TAB_KEY)) || [];
+						// tab 域存储：任意 frame 直接读取（进程内内存缓存）
+						const questionCaches = await getQuestionCaches();
 
 						const list = questionCaches.map((c) =>
 							h(
@@ -446,8 +531,9 @@ export const BackgroundProject = Project.create({
 											countEl,
 											$ui.button('清空题库缓存', {}, (btn) => {
 												btn.onclick = async () => {
-													// tab 域存储：任意 frame 直接清空（同样跳过变更通知）
-													await $store.setTab(QUESTION_CACHE_TAB_KEY, [], { notify: false });
+													// 清空内存副本并防抖写回（同样跳过变更通知）
+													latestQuestionCaches = [];
+													persistQuestionCaches();
 													countEl.innerText = '当前缓存数量：0';
 													list.forEach((el) => el.remove());
 												};
@@ -1194,9 +1280,6 @@ export const BackgroundProject = Project.create({
 					label: '内容搜索',
 					attrs: { placeholder: '搜索 URL/请求体/响应' },
 					defaultValue: ''
-				},
-				list: {
-					defaultValue: [] as RequestList
 				}
 			},
 			methods() {
@@ -1214,21 +1297,23 @@ export const BackgroundProject = Project.create({
 									},
 									(btn) => {
 										btn.onclick = () => {
-											this.cfg.list = [];
-											render(this.cfg.list);
+											latestRequestList = [];
+											persistRequestList();
+											render(latestRequestList);
 										};
 									}
 								),
 								h('button', { className: 'base-style-button', innerText: '🔍执行搜索' }, (btn) => {
 									btn.onclick = () => {
+										const source = latestRequestList ?? [];
 										if (
 											this.cfg.methodFilter === 'none' &&
 											this.cfg.typeFilter === 'none' &&
 											this.cfg.searchValue === ''
 										) {
-											render(this.cfg.list);
+											render(source);
 										} else {
-											const list = this.cfg.list
+											const list = source
 												.filter((item) => {
 													if (
 														this.cfg.methodFilter !== 'none' &&
@@ -1332,17 +1417,22 @@ export const BackgroundProject = Project.create({
 					);
 				};
 				return {
-					render: render
+					// 渲染为异步：首次需从 tab 域存储加载内存副本
+					render: async () => {
+						render(await getLatestRequestList());
+					}
 				};
 			},
 			onrender() {
-				this.methods.render(this.cfg.list);
+				this.methods.render();
 			},
 			onstart() {
 				// 兼容其他环境
 				if ($gm.isInGMContext() === false) {
 					return;
 				}
+				// 清理历史遗留的主存储请求记录（已迁移至 tab 域存储；该脚本无 namespace，旧配置键即 'list'）
+				$store.delete('list');
 				/* global GM_xmlhttpRequest  RequestInfo RequestInit */
 				/* eslint-disable no-global-assign */
 				const gmRequest = GM_xmlhttpRequest;
@@ -1350,21 +1440,30 @@ export const BackgroundProject = Project.create({
 
 				const getId = () => Math.random().toString(16).slice(2);
 
-				const addRecord = (item: (typeof this.cfg.list)[number]) => {
-					this.cfg.list = [item, ...this.cfg.list];
-					if (this.cfg.list.length > 100) {
-						this.cfg.list = this.cfg.list.slice(0, 100);
-					}
+				/**
+				 * 新增请求记录：原地 unshift 到内存副本（不再整表深拷贝）+ 2s 防抖写回 tab 域存储。
+				 * 存储副本中请求体截断到 4KB，完整内容仅随本地对象 console 输出。
+				 */
+				const addRecord = (item: RequestList[number]) => {
+					getLatestRequestList().then((list) => {
+						list.unshift({ ...item, data: truncateForStore(item.data) });
+						if (list.length > 100) {
+							list.splice(100);
+						}
+						persistRequestList();
+					});
 				};
 
+				/** 回填请求结果：原地改写对应条目 + 2s 防抖写回，响应体截断到 4KB 存储 */
 				const setItem = (id: string, response: string | undefined, error: string | undefined) => {
-					const list: typeof this.cfg.list = JSON.parse(JSON.stringify(this.cfg.list));
-					const index = list.findIndex((item) => item.id === id);
-					if (index !== -1) {
-						list[index].response = response;
-						list[index].error = error;
-					}
-					this.cfg.list = list;
+					getLatestRequestList().then((list) => {
+						const index = list.findIndex((item) => item.id === id);
+						if (index !== -1) {
+							list[index].response = truncateForStore(response);
+							list[index].error = truncateForStore(error);
+						}
+						persistRequestList();
+					});
 				};
 
 				// @ts-ignore
@@ -1461,21 +1560,27 @@ export const BackgroundProject = Project.create({
 				}
 
 				let messageElement: MessageElement | undefined;
-				visibleDetect();
 
-				function visibleDetect() {
-					setTimeout(() => {
-						if (!messageElement?.isConnected) messageElement = undefined;
+				const showHiddenWarning = () => {
+					// 已展示且未消失的警告不重复弹出（duration:0 持续显示，isConnected 判断其是否仍在页面中）
+					if (!messageElement?.isConnected) {
+						messageElement = $message.warn({
+							content:
+								'⚠️检测到浏览器最小化/切屏，脚本可能无法正常运行，请保持网课页面在前台！（如果您正在全屏游戏中可以忽略此警告）',
+							duration: 0
+						});
+					}
+				};
 
-						if (document.visibilityState === 'hidden' && !messageElement) {
-							messageElement = $message.warn({
-								content:
-									'⚠️检测到浏览器最小化/切屏，脚本可能无法正常运行，请保持网课页面在前台！（如果您正在全屏游戏中可以忽略此警告）',
-								duration: 0
-							});
-						}
-						visibleDetect();
-					}, 1000);
+				// visibilitychange 事件驱动代替 1s 递归定时器轮询：仅在页面隐藏时触发
+				document.addEventListener('visibilitychange', () => {
+					if (document.visibilityState === 'hidden') {
+						showHiddenWarning();
+					}
+				});
+				// 页面加载时即处于后台的场景（此后不会有 visibilitychange 触发，需主动检测一次）
+				if (document.visibilityState === 'hidden') {
+					showHiddenWarning();
 				}
 			}
 		}),
@@ -1510,6 +1615,8 @@ type Console = Record<LogType, (...msg: any[]) => void>;
  * GM_setValue 全量序列化导致卡顿；日志非关键数据，极端情况下丢失最近 2 秒可接受。
  */
 let latestConsoleLogs: { type: LogType; content: string; time: number; stack: string }[] | undefined;
+/** 日志面板已渲染的条数：增量 append 时据此只渲染新增日志 */
+let renderedConsoleLogCount = 0;
 const persistConsoleLogs = debounce(() => {
 	if (latestConsoleLogs) {
 		BackgroundProject.scripts.console.cfg.logs = latestConsoleLogs;
@@ -1520,28 +1627,32 @@ const persistConsoleLogs = debounce(() => {
 export const $console: Console = new Proxy({} as Console, {
 	get(target, key) {
 		return (...msg: any[]) => {
+			const type = key.toString() as LogType;
+
+			// debug 级日志不持久化（日志面板/存储均不写入），仅镜像到控制台，避免高频调试日志的堆栈与序列化开销
+			if (type === 'debug') {
+				console.debug(...msg);
+				return;
+			}
+
 			// 防抖期间连续日志需基于工作数组累积（cfg 缓存值尚未更新，直接读会丢失中间日志）
 			let logs = latestConsoleLogs ?? BackgroundProject.scripts.console.cfg.logs;
 			if (logs.length > 50) {
 				logs = logs.slice(-50);
 			}
 
-			const stack_str = Error().stack || '';
-
-			// 简化堆栈信息
-			const stacks = stack_str
-				.replace('Error', '')
-				.match(/at (.*) \(.+:\/\/.+:(.+):(.+)\)/g)
-				?.map((s) => {
-					const match = s.match(/at (.*) \(.+:\/\/.+:(.+):(.+)\)/) || [];
-					return [match[1], match[2], match[3]];
-				});
+			// 堆栈采集成本较高（new Error + 解析），仅在 error/warn 级别采集，
+			// 并用一次性 split 取调用方行代替原先的 new Error().stack + 双正则全量解析
+			let stack = '';
+			if (type === 'error' || type === 'warn') {
+				stack = Error().stack?.split('\n')[1] || '';
+			}
 
 			logs = logs.concat({
-				type: key.toString() as LogType,
+				type,
 				content: msg.join(' '),
 				time: Date.now(),
-				stack: JSON.stringify([stack_str.split('\n')[0], ...(stacks || [])])
+				stack
 			});
 
 			latestConsoleLogs = logs;
