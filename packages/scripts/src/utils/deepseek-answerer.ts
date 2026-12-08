@@ -502,13 +502,19 @@ async function flushPendingRequests(): Promise<void> {
 		}
 	} finally {
 		inFlightBatches -= 1;
-		// 批次完成后池中仍有剩余题目：有并发余量则立即接续发送，不等满窗口
+		// 批次完成后池中仍有剩余题目：有并发余量则接续发送
 		if (pendingRequests.length > 0 && inFlightBatches < MAX_IN_FLIGHT_BATCHES) {
 			if (coalesceTimer !== null) {
 				clearTimeout(coalesceTimer);
 				coalesceTimer = null;
 			}
-			void flushPendingRequests();
+			if (batchModeEnabled && pendingRequests.length < batchMaxQuestions()) {
+				// 批量模式且剩余题目未满一批：短暂开窗等待下一波搜题线程入池
+				// （上一批 resolve 后，等待中的 worker 线程会在数百毫秒内取出新题并 enqueue）
+				coalesceTimer = setTimeout(() => void flushPendingRequests(), 1000);
+			} else {
+				void flushPendingRequests();
+			}
 		} else if (pendingRequests.length > 0 && coalesceTimer === null) {
 			// 并发已满：仍需开启窗口，等待某批次完成后的 finally 接续（enqueue 也会视情况开窗）
 			coalesceTimer = setTimeout(() => void flushPendingRequests(), coalesceWindowMs());
@@ -516,7 +522,7 @@ async function flushPendingRequests(): Promise<void> {
 	}
 }
 
-/** 把请求放入合并池；无在途批次立即发送，否则等待合并窗口 */
+/** 把请求放入合并池；批量模式先开窗聚拢整卷题目，普通模式无在途批次立即发送 */
 function enqueueDeepSeekRequest(req: PendingDeepSeekRequest): void {
 	pendingRequests.push(req);
 	// 无在途批次且池中已有任务：立即 flush，不等满窗口
@@ -525,6 +531,12 @@ function enqueueDeepSeekRequest(req: PendingDeepSeekRequest): void {
 		coalesceTimer = null;
 	}
 	if (inFlightBatches < MAX_IN_FLIGHT_BATCHES && coalesceTimer === null) {
+		if (batchModeEnabled) {
+			// 批量模式：首个请求不能立即发送（否则第一题必然单独成批），
+			// 先开窗等待并发搜题线程把整卷题目送入池中
+			coalesceTimer = setTimeout(() => void flushPendingRequests(), coalesceWindowMs());
+			return;
+		}
 		void flushPendingRequests();
 		return;
 	}
