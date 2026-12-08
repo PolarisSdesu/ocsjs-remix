@@ -30,8 +30,10 @@ const RESULT_KEY = 'OCS_DS_RESULT_V1';
 const ANSWER_TIMEOUT_MS = 240 * 1000;
 /** 连通性探测（ping）超时 */
 const PING_TIMEOUT_MS = 20 * 1000;
-/** GM 监听失效时的轮询兜底间隔 */
+/** GM 监听失效时的轮询兜底起始间隔 */
 const POLL_INTERVAL_MS = 1000;
+/** 轮询兜底间隔上限（退避：1s→2s→4s，封顶 5s） */
+const POLL_INTERVAL_MAX_MS = 5000;
 
 /** 发往 DeepSeek 页的批量题目（新协议） */
 export interface DeepSeekQuestion {
@@ -57,7 +59,7 @@ export interface DeepSeekTask {
 	options?: string;
 	/** 批量协议：整组题目（存在时优先于顶层 title/options，旧版伴生脚本不识别则降级兼容） */
 	questions?: DeepSeekQuestion[];
-	/** 题目图片（dataURL 或 URL），顺序对应题干中的 [图片N] 占位符 */
+		/** 题目图片（dataURL 或 URL），顺序对应题干中的 [图片N] 占位符；超限 dataURL 发送前可能被压缩为小尺寸 JPEG（bridge 端对两种来源均兼容） */
 	images?: string[];
 }
 
@@ -137,27 +139,45 @@ async function gmSet(key: string, value: any): Promise<void> {
 }
 
 /**
- * 监听 GM 存储键变化：GM_addValueChangeListener + 轮询双保险，同值去重
+ * 监听 GM 存储键变化：优先 GM_addValueChangeListener，注册失败才退化为轮询（带退避）
  * @returns 取消监听函数
  */
 function watchKey(key: string, callback: (value: any) => void): () => void {
 	let stopped = false;
 	let lastSignature = '__OCS_DS_INIT__';
 	let listenerId: unknown = null;
+	let pollTimer: ReturnType<typeof setTimeout> | null = null;
+	let pollDelay = POLL_INTERVAL_MS;
+
+	/** 计算去重签名：字符串直接用原始值比对，避免大对象先走 JSON.stringify */
+	function signatureOf(value: any): string {
+		if (typeof value === 'string') return value;
+		try {
+			return JSON.stringify(value);
+		} catch {
+			return String(value);
+		}
+	}
 
 	function deliver(value: any) {
 		if (stopped) return;
-		let signature: string;
-		try {
-			signature = JSON.stringify(value);
-		} catch {
-			signature = String(value);
-		}
+		const signature = signatureOf(value);
 		if (signature === lastSignature) return;
 		lastSignature = signature;
 		Promise.resolve()
 			.then(() => callback(value))
 			.catch((err) => console.error('[OCS][DeepSeek] watch 回调异常:', err));
+	}
+
+	/** 轮询兜底：间隔指数退避（1s→2s→4s），封顶 5s，降低无谓的存储读取 */
+	function startPolling() {
+		const tick = async () => {
+			if (stopped) return;
+			deliver(await gmGet(key));
+			pollDelay = Math.min(pollDelay * 2, POLL_INTERVAL_MAX_MS);
+			pollTimer = setTimeout(tick, pollDelay);
+		};
+		pollTimer = setTimeout(tick, pollDelay);
 	}
 
 	try {
@@ -167,16 +187,18 @@ function watchKey(key: string, callback: (value: any) => void): () => void {
 			});
 		}
 	} catch (err) {
-		console.warn('[OCS][DeepSeek] GM_addValueChangeListener 不可用，退化为轮询:', err);
+		console.warn('[OCS][DeepSeek] GM_addValueChangeListener 注册失败，退化为轮询:', err);
+		listenerId = null;
 	}
 
-	const timer = setInterval(async () => {
-		deliver(await gmGet(key));
-	}, POLL_INTERVAL_MS);
+	// listener 注册成功则完全依赖事件推送，不再启动轮询；仅注册失败/不可用时才启用兜底
+	if (listenerId == null) {
+		startPolling();
+	}
 
 	return () => {
 		stopped = true;
-		clearInterval(timer);
+		if (pollTimer !== null) clearTimeout(pollTimer);
 		if (listenerId != null && typeof GM_removeValueChangeListener === 'function') {
 			try {
 				GM_removeValueChangeListener(listenerId as number);
@@ -305,6 +327,8 @@ function buildBatchPrompt(questions: DeepSeekQuestion[]): string {
 const COALESCE_WINDOW_MS = 2000;
 /** 每组最大题目数（参考 ScriptCat 9018 脚本的 5 题一组思路） */
 const BATCH_MAX_QUESTIONS = 5;
+/** 允许同时在途的最大批次数：前一慢批次不再阻塞后续题目的发送 */
+const MAX_IN_FLIGHT_BATCHES = 2;
 
 interface PendingDeepSeekRequest {
 	wrappers: AnswererWrapper[];
@@ -318,10 +342,77 @@ interface PendingDeepSeekRequest {
 let pendingRequests: PendingDeepSeekRequest[] = [];
 /** 合并窗口定时器（非 null 表示窗口开启中） */
 let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+/** 当前在途批次数量（已发出、尚未收到回复） */
+let inFlightBatches = 0;
 
 /** 把单题环境转换成批量协议中的题目 */
 function toBatchQuestion(id: string, env: PendingDeepSeekRequest['env']): DeepSeekQuestion {
 	return { id, type: env.type, title: env.title, options: env.options };
+}
+
+// ======================= 图片传输瘦身 =======================
+
+/** 单张 dataURL 允许直写 GM 存储的长度上限（约 256KB 字符，base64 后体积还会再放大） */
+const IMAGE_DATAURL_LIMIT = 256 * 1024;
+/** 重采样的最长边（像素）：答题场景无需原图分辨率 */
+const IMAGE_MAX_DIMENSION = 1024;
+/** JPEG 压缩质量 */
+const IMAGE_JPEG_QUALITY = 0.7;
+
+/**
+ * 把超大 dataURL 图片经 canvas 等比重采样后转成小尺寸 JPEG dataURL
+ * （dataURL 无法凭空转为可公网访问的 URL，压缩是唯一的降体积手段；
+ * 产物仍是 dataURL，bridge 端 toBlob 对两种来源本就兼容）
+ */
+function compressImageDataUrl(src: string): Promise<string> {
+	return new Promise<string>((resolve, reject) => {
+		const img = new Image();
+		img.onload = () => {
+			try {
+				const scale = Math.min(1, IMAGE_MAX_DIMENSION / Math.max(img.width, img.height));
+				const canvas = document.createElement('canvas');
+				canvas.width = Math.max(1, Math.round(img.width * scale));
+				canvas.height = Math.max(1, Math.round(img.height * scale));
+				const ctx = canvas.getContext('2d');
+				if (!ctx) {
+					reject(new Error('canvas 2d 上下文不可用'));
+					return;
+				}
+				ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+				const compressed = canvas.toDataURL('image/jpeg', IMAGE_JPEG_QUALITY);
+				// 压缩产物反而更大（如 PNG 截图本身已是小 JPEG）时放弃，交由调用方原样传输
+				if (!compressed || compressed.length >= src.length) {
+					reject(new Error('压缩后体积未减小'));
+					return;
+				}
+				resolve(compressed);
+			} catch (err) {
+				reject(err);
+			}
+		};
+		img.onerror = () => reject(new Error('图片加载失败'));
+		img.src = src;
+	});
+}
+
+/**
+ * 发送前瘦身图片：已是 URL 的图片原样保留；超限 dataURL 尝试压缩，失败则原样传输
+ * （保证 bridge 端兼容：images 数组内始终是 dataURL 或 URL，协议键格式不变）
+ */
+async function slimTaskImages(images: string[]): Promise<string[]> {
+	const out: string[] = [];
+	for (const src of images) {
+		if (typeof src === 'string' && src.startsWith('data:') && src.length > IMAGE_DATAURL_LIMIT) {
+			try {
+				out.push(await compressImageDataUrl(src));
+				continue;
+			} catch (err) {
+				console.warn('[OCS][DeepSeek] 图片压缩失败，原样传输:', err);
+			}
+		}
+		out.push(src);
+	}
+	return out;
 }
 
 /**
@@ -334,11 +425,13 @@ export async function deepSeekAnswererHandlerBatch(
 	images?: string[]
 ): Promise<DeepSeekQuestionResult[]> {
 	if (tasks.length === 0) return [];
+	// 图片先瘦身再入 GM 主存储，避免数 MB 的 dataURL 直写拖慢序列化与同步
+	const slimmedImages = await slimTaskImages((images ?? []).filter(Boolean));
 	const task: DeepSeekTask & { questions: DeepSeekQuestion[] } = {
 		id: uid(),
 		kind: 'question',
 		questions: tasks,
-		images: (images ?? []).filter(Boolean)
+		images: slimmedImages
 	};
 	try {
 		await gmSet(TASK_KEY, task);
@@ -352,46 +445,73 @@ export async function deepSeekAnswererHandlerBatch(
 /** 合并窗口到期：取出一组题目，发送批量任务并把结果分发回各请求 */
 async function flushPendingRequests(): Promise<void> {
 	coalesceTimer = null;
+	if (pendingRequests.length === 0) return;
 	const batch = pendingRequests.splice(0, BATCH_MAX_QUESTIONS);
-	// 队列里还有剩余题目时，开下一个合并窗口
-	if (pendingRequests.length > 0) {
-		coalesceTimer = setTimeout(() => void flushPendingRequests(), COALESCE_WINDOW_MS);
-	}
+	inFlightBatches += 1;
 
-	// 组内题目 id 去重（同 id 极端情况下只会保留第一个，结果仍会分发给所有请求）
-	const questions = batch.map((req) => toBatchQuestion(req.questionId, req.env));
-	const images = batch.flatMap((req) => req.env.images ?? []);
+	try {
+		// 组内题目 id 去重（同 id 极端情况下只会保留第一个，结果仍会分发给所有请求）
+		const questions = batch.map((req) => toBatchQuestion(req.questionId, req.env));
+		const images = batch.flatMap((req) => req.env.images ?? []);
 
-	const perQuestionResults = await deepSeekAnswererHandlerBatch(questions, images);
-	const byId = new Map(perQuestionResults.map((r) => [String(r.id), r]));
+		const perQuestionResults = await deepSeekAnswererHandlerBatch(questions, images);
+		const byId = new Map(perQuestionResults.map((r) => [String(r.id), r]));
 
-	for (const req of batch) {
-		const result = byId.get(String(req.questionId));
-		const ok = result?.ok === true;
-		const answers = result?.answers ?? [];
-		const error = ok ? undefined : result?.error || 'DeepSeek 网页答题失败';
-		req.resolve(
-			req.wrappers.map((wrapper) => ({
-				url: wrapper.url,
-				name: wrapper.name || DEEPSEEK_ANSWERER_NAME,
-				homepage: wrapper.homepage,
-				results: ok && answers.length ? [{ question: req.env.title ?? '', answer: answers.join('#') }] : [],
-				response: answers,
-				data: { questionId: req.questionId, answers },
-				error
-			}))
-		);
+		for (const req of batch) {
+			const result = byId.get(String(req.questionId));
+			const ok = result?.ok === true;
+			const answers = result?.answers ?? [];
+			const error = ok ? undefined : result?.error || 'DeepSeek 网页答题失败';
+			req.resolve(
+				req.wrappers.map((wrapper) => ({
+					url: wrapper.url,
+					name: wrapper.name || DEEPSEEK_ANSWERER_NAME,
+					homepage: wrapper.homepage,
+					results: ok && answers.length ? [{ question: req.env.title ?? '', answer: answers.join('#') }] : [],
+					response: answers,
+					data: { questionId: req.questionId, answers },
+					error
+				}))
+			);
+		}
+	} finally {
+		inFlightBatches -= 1;
+		// 批次完成后池中仍有剩余题目：有并发余量则立即接续发送，不等满窗口
+		if (pendingRequests.length > 0 && inFlightBatches < MAX_IN_FLIGHT_BATCHES) {
+			if (coalesceTimer !== null) {
+				clearTimeout(coalesceTimer);
+				coalesceTimer = null;
+			}
+			void flushPendingRequests();
+		} else if (pendingRequests.length > 0 && coalesceTimer === null) {
+			// 并发已满：仍需开启窗口，等待某批次完成后的 finally 接续（enqueue 也会视情况开窗）
+			coalesceTimer = setTimeout(() => void flushPendingRequests(), COALESCE_WINDOW_MS);
+		}
 	}
 }
 
-/** 把请求放入合并池；窗口未开启则开启，池满一组时立即发送 */
+/** 把请求放入合并池；无在途批次立即发送，否则等待合并窗口 */
 function enqueueDeepSeekRequest(req: PendingDeepSeekRequest): void {
 	pendingRequests.push(req);
+	// 无在途批次且池中已有任务：立即 flush，不等满窗口
+	if (inFlightBatches === 0 && coalesceTimer !== null) {
+		clearTimeout(coalesceTimer);
+		coalesceTimer = null;
+	}
+	if (inFlightBatches < MAX_IN_FLIGHT_BATCHES && coalesceTimer === null) {
+		void flushPendingRequests();
+		return;
+	}
+	// 有在途批次：等待合并窗口聚拢更多题目，减少对话往返次数
 	if (coalesceTimer === null) {
 		coalesceTimer = setTimeout(() => void flushPendingRequests(), COALESCE_WINDOW_MS);
 	}
-	// 池满一组：立即 flush（清掉窗口定时器，由 flush 负责开启下一窗口）
-	if (pendingRequests.length >= BATCH_MAX_QUESTIONS && coalesceTimer !== null) {
+	// 池满一组且有并发余量：立即 flush（清掉窗口定时器，由 flush 负责后续接续）
+	if (
+		pendingRequests.length >= BATCH_MAX_QUESTIONS &&
+		coalesceTimer !== null &&
+		inFlightBatches < MAX_IN_FLIGHT_BATCHES
+	) {
 		clearTimeout(coalesceTimer);
 		coalesceTimer = null;
 		void flushPendingRequests();

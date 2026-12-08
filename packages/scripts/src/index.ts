@@ -33,6 +33,26 @@ export {
 } from './utils/deepseek-answerer';
 export type { DeepSeekTask, DeepSeekResult } from './utils/deepseek-answerer';
 
+/**
+ * 是否运行在 dev 调试版用户脚本中。
+ * BackgroundProject 仅用于开发调试（注入脚本访问脚本 window 上下文），
+ * dev 版脚本名带 "(dev)" 后缀（见 scripts/build-core.js createDevUserScript），
+ * 据此把 BackgroundProject 从 official / common 版的注册列表中剔除，避免生产脚本注入调试逻辑。
+ * GM_info 由用户脚本管理器注入；Node 冒烟加载等非脚本环境不存在该全局，走 typeof 防御。
+ */
+function isDevUserscript(): boolean {
+	try {
+		return typeof GM_info !== 'undefined' && GM_info.script.name.includes('(dev)');
+	} catch {
+		// 某些管理器对 GM_info 的访问可能受限，保守按非 dev 处理
+		return false;
+	}
+}
+
 export function definedProjects(): Project[] {
-	return [CXProject, CommonProject, BackgroundProject];
+	const projects: Project[] = [CXProject, CommonProject];
+	if (isDevUserscript()) {
+		projects.push(BackgroundProject);
+	}
+	return projects;
 }

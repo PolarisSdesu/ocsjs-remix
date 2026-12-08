@@ -16,8 +16,10 @@
 /** GM 存储桥接键（与 utils/deepseek-answerer.ts 保持一致） */
 const TASK_KEY = 'OCS_DS_TASK_V1';
 const RESULT_KEY = 'OCS_DS_RESULT_V1';
-/** GM 监听失效时的轮询兜底间隔 */
+/** GM 监听失效时的轮询兜底起始间隔 */
 const POLL_INTERVAL_MS = 1000;
+/** 轮询兜底间隔上限（退避：1s→2s→4s，封顶 5s） */
+const POLL_INTERVAL_MAX_MS = 5000;
 /** 等待回复总超时 */
 const REPLY_TIMEOUT_MS = 220 * 1000;
 /** 回复稳定判定：内容持续该时长不变视为生成结束 */
@@ -130,27 +132,45 @@ async function gmSet(key: string, value: any): Promise<void> {
 }
 
 /**
- * 监听 GM 存储键变化：GM_addValueChangeListener + 轮询双保险，同值去重
+ * 监听 GM 存储键变化：优先 GM_addValueChangeListener，注册失败才退化为轮询（带退避）
  * @returns 取消监听函数
  */
 function watchKey(key: string, callback: (value: any) => void): () => void {
 	let stopped = false;
 	let lastSignature = '__OCS_DS_INIT__';
 	let listenerId: unknown = null;
+	let pollTimer: ReturnType<typeof setTimeout> | null = null;
+	let pollDelay = POLL_INTERVAL_MS;
+
+	/** 计算去重签名：字符串直接用原始值比对，避免大对象先走 JSON.stringify */
+	function signatureOf(value: any): string {
+		if (typeof value === 'string') return value;
+		try {
+			return JSON.stringify(value);
+		} catch {
+			return String(value);
+		}
+	}
 
 	function deliver(value: any) {
 		if (stopped) return;
-		let signature: string;
-		try {
-			signature = JSON.stringify(value);
-		} catch {
-			signature = String(value);
-		}
+		const signature = signatureOf(value);
 		if (signature === lastSignature) return;
 		lastSignature = signature;
 		Promise.resolve()
 			.then(() => callback(value))
 			.catch((err) => console.error('[OCS-DS] watch 回调异常:', err));
+	}
+
+	/** 轮询兜底：间隔指数退避（1s→2s→4s），封顶 5s，降低无谓的存储读取 */
+	function startPolling() {
+		const tick = async () => {
+			if (stopped) return;
+			deliver(await gmGet(key));
+			pollDelay = Math.min(pollDelay * 2, POLL_INTERVAL_MAX_MS);
+			pollTimer = setTimeout(tick, pollDelay);
+		};
+		pollTimer = setTimeout(tick, pollDelay);
 	}
 
 	try {
@@ -160,16 +180,18 @@ function watchKey(key: string, callback: (value: any) => void): () => void {
 			});
 		}
 	} catch (err) {
-		console.warn('[OCS-DS] GM_addValueChangeListener 不可用，退化为轮询:', err);
+		console.warn('[OCS-DS] GM_addValueChangeListener 注册失败，退化为轮询:', err);
+		listenerId = null;
 	}
 
-	const timer = setInterval(async () => {
-		deliver(await gmGet(key));
-	}, POLL_INTERVAL_MS);
+	// listener 注册成功则完全依赖事件推送，不再启动轮询；仅注册失败/不可用时才启用兜底
+	if (listenerId == null) {
+		startPolling();
+	}
 
 	return () => {
 		stopped = true;
-		clearInterval(timer);
+		if (pollTimer !== null) clearTimeout(pollTimer);
 		if (listenerId != null && typeof GM_removeValueChangeListener === 'function') {
 			try {
 				GM_removeValueChangeListener(listenerId as number);
@@ -524,14 +546,27 @@ function buildBatchPrompt(task: BridgeTask): string {
 
 // ======================= 任务处理 =======================
 
-/** 单任务串行，忽略并发 */
+/** 当前是否正在处理任务；新到达任务进入队列排队（OCS 侧允许 1-2 个批次并发在途） */
 let processing = false;
+/** 等待处理的任务队列（FIFO，防止单任务串行时并发批次被直接丢弃导致 OCS 侧超时） */
+const taskQueue: BridgeTask[] = [];
 
 async function handleTask(task: BridgeTask) {
 	if (!task || typeof task.id !== 'string') return;
+	taskQueue.push(task);
 	if (processing) return;
 	processing = true;
+	try {
+		// 逐个消费队列：处理期间新到的任务不会丢失
+		while (taskQueue.length > 0) {
+			await processTask(taskQueue.shift()!);
+		}
+	} finally {
+		processing = false;
+	}
+}
 
+async function processTask(task: BridgeTask) {
 	try {
 		if (task.kind === 'ping') {
 			await gmSet(RESULT_KEY, { id: task.id, ok: true, answers: ['pong'] });
@@ -586,8 +621,9 @@ async function handleTask(task: BridgeTask) {
 				await sleep(1500);
 			}
 		}
-	} finally {
-		processing = false;
+	} catch (err) {
+		// processTask 内部已兜底回写失败结果，这里只防意外异常冒泡打断队列消费
+		console.error('[OCS-DS] 任务处理异常:', err);
 	}
 }
 
