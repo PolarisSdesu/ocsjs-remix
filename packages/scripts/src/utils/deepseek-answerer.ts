@@ -578,14 +578,17 @@ export async function deepSeekAnswererHandler(
 
 /**
  * 连通性探测：向 DeepSeek 页发送 ping 并等待回 pong
+ * @param timeoutMs 探测超时（默认 20s；启动前预检场景可传更短值）
  * @returns 是否连通（以及耗时）
  */
-export async function probeDeepSeekBridge(): Promise<{ ok: boolean; latency?: number; error?: string }> {
+export async function probeDeepSeekBridge(
+	timeoutMs: number = PING_TIMEOUT_MS
+): Promise<{ ok: boolean; latency?: number; error?: string }> {
 	const task: DeepSeekTask = { id: uid(), kind: 'ping' };
 	const start = Date.now();
 	try {
 		await gmSet(TASK_KEY, task);
-		await sendTaskAndWait(task, PING_TIMEOUT_MS);
+		await sendTaskAndWait(task, timeoutMs);
 		return { ok: true, latency: Date.now() - start };
 	} catch (err) {
 		return { ok: false, error: (err as Error)?.message || 'DeepSeek 桥接不可用' };

@@ -8,11 +8,11 @@ import {
 	WorkContext,
 	$
 } from '@ocsjs/core';
-import { $ui, $message, MessageElement, Script, h, CommonEventEmitter, cors, $elements } from 'easy-us';
+import { $ui, $message, $modal, MessageElement, Script, h, CommonEventEmitter, cors, $elements } from 'easy-us';
 import { CommonEvents, CommonProject } from '../projects/common';
 import { $console, BackgroundProject } from '../projects/background';
 import { CommonWorkOptions } from '.';
-import { deepSeekAnswererHandler, isDeepSeekAnswererWrapper, DEEPSEEK_ANSWERER_NAME } from './deepseek-answerer';
+import { deepSeekAnswererHandler, isDeepSeekAnswererWrapper, probeDeepSeekBridge, DEEPSEEK_ANSWERER_NAME } from './deepseek-answerer';
 import { createIframeControlSession } from './iframe-control-bar';
 import {
 	buildAnswererEnv,
@@ -224,6 +224,7 @@ export function commonWork(options: {
 			state.checkFailed = true;
 			answerWrapperEmptyWarning(0);
 		} else {
+			notifyDeepSeekBridgeIfMissing(workOptions.answererWrappers);
 			const delay = options.start_delay_seconds ?? 5;
 			$message.info(`将在 ${delay} 秒后自动答题`);
 			setTimeout(() => {
@@ -572,6 +573,32 @@ export const closeAnswerWrapperEmptyWarning = cors.defineTopFunction(() => {
 });
 
 /**
+ * DeepSeek 桥接预检：配置了 DeepSeek 答题器但未打开/未登录 chat.deepseek.com 时弹窗提示。
+ * 非阻塞：答题照常开始，DeepSeek 侧题目会单独失败，不影响其他题库继续作答。
+ */
+export function notifyDeepSeekBridgeIfMissing(answererWrappers: AnswererWrapper[] | undefined): void {
+	if (!answererWrappers?.some(isDeepSeekAnswererWrapper)) return;
+	// 预检用短超时：桥接正常时 ping 毫秒级返回；页面未打开时 8s 后弹提示
+	probeDeepSeekBridge(8000).then((res) => {
+		if (res.ok) return;
+		const link = h('a', {
+			href: 'https://chat.deepseek.com/',
+			target: '_blank',
+			innerText: 'https://chat.deepseek.com/'
+		}) as HTMLAnchorElement;
+		link.style.color = '#4a9eff';
+		$modal.alert({
+			title: '⚠️ DeepSeek 网页答题未就绪',
+			content: h('div', [
+				h('div', { innerText: '当前已启用 DeepSeek AI 网页答题，但未检测到 DeepSeek 页面。请先：' }),
+				h('div', ['1. 在新标签页打开并登录 ', link]),
+				h('div', { innerText: '2. 保持该标签页开启，然后重新开始答题' })
+			])
+		});
+	});
+}
+
+/**
  * 分流答题：普通题库走 HTTP 搜索（defaultAnswerWrapperHandler），
  * DeepSeek AI 网页答题器走 GM 存储桥接，两边并行、结果合并。
  * 单独一类失败不会影响另一类的结果。
@@ -730,6 +757,7 @@ function workPreCheckMessage(
 		onNoAnswererWrappers?.(opts);
 		return answerWrapperEmptyWarning(0);
 	} else {
+		notifyDeepSeekBridgeIfMissing(opts.answererWrappers);
 		options.start_delay_seconds = options.start_delay_seconds ?? 5;
 		return $message.info({
 			duration: options.start_delay_seconds,

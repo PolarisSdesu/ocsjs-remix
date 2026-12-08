@@ -22,6 +22,7 @@ import {
 	commonWork,
 	createCommonAnswerer,
 	extractTextWithImages,
+	notifyDeepSeekBridgeIfMissing,
 	removeRedundantWords,
 	simplifyWorkResult,
 	updateDynamicResult
@@ -2577,6 +2578,7 @@ const JobRunner = {
 		if (answererWrappers === undefined || answererWrappers.length === 0) {
 			return answerWrapperEmptyWarning(0);
 		}
+		notifyDeepSeekBridgeIfMissing(answererWrappers);
 
 		const visual_state = BackgroundProject.scripts.render.cfg.visual;
 		const frameWindow = frame.contentWindow;
