@@ -116,7 +116,14 @@ export class SearchInfosElement extends HTMLElement {
 							const answer = splitAnswer(ans[1] || '无').map((a) => transformImgLinkOfQuestion(a));
 							/** 返回的题目和原题完全匹配时，不再重复显示题目 */
 							const isSameQuestion = normalizeQuestion(ans[0] || '') === normalizeQuestion(this.question || '');
-							const extra_data = JSON.parse(JSON.stringify(ans[2] || {}));
+							// 浅拷贝代替 JSON 深拷贝（每条结果都执行，渲染热路径）；
+							// tags 数组单独复制一份，下方会向其追加标签，不能污染原始结果数据（重复渲染时会叠加）
+							const originExtra = (ans[2] || {}) as {
+								ai?: boolean;
+								cache?: boolean;
+								tags?: { text: string; title: string; color: string }[];
+							};
+							const extra_data = { ...originExtra, tags: originExtra.tags ? [...originExtra.tags] : undefined };
 
 							if (extra_data.ai) {
 								extra_data.tags = extra_data.tags || [];

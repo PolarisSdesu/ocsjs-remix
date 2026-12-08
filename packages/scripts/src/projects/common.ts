@@ -6,11 +6,26 @@ import {
 	WorkUploadType,
 	AnswerWrapperHandlerConfig
 } from '@ocsjs/core';
-import { $message, h, $gm, $store, Project, Script, $modal, $ui, MessageElement, cors, $qsa } from 'easy-us';
+import {
+	$message,
+	h,
+	$gm,
+	$store,
+	Project,
+	Script,
+	$modal,
+	$ui,
+	MessageElement,
+	cors,
+	$qsa,
+	$const,
+	GMStoreProvider
+} from 'easy-us';
 import type { AnswererWrapper } from '@ocsjs/core';
 import { CXProject } from '../index';
 import { BackgroundProject } from './background';
 import { enableCopy } from '../utils';
+import type { CommonWorkOptions } from '../utils';
 import { SearchInfosElement } from '../elements/search.infos';
 import { dropdownStyle } from '../utils/configs';
 import {
@@ -341,15 +356,16 @@ export const CommonProject = Project.create({
 									return false;
 								}
 
-								// 唯一化处理
-								const result_set: AnswererWrapper[] = [];
-								for (const res of awsResult) {
-									if (result_set.find((i) => JSON.stringify(i) === JSON.stringify(res))) {
-										continue;
+								// 唯一化处理：题库身份由 name+url 决定，用 Set 键去重代替 O(n²) 的双 JSON.stringify 比对
+								const seenAws = new Set<string>();
+								awsResult = awsResult.filter((res) => {
+									const key = res.name + '\n' + res.url;
+									if (seenAws.has(key)) {
+										return false;
 									}
-									result_set.push(res);
-								}
-								awsResult = result_set;
+									seenAws.add(key);
+									return true;
+								});
 
 								// 判断新旧是否一致，如果一致则提示（视为成功：配置已生效，无需重复写入）
 								// 一键获取流程（showSuccessModal=false）不弹提示，由弹窗内成功状态承接
@@ -1211,9 +1227,19 @@ export const CommonProject = Project.create({
 					/**
 					 * 获取自动答题配置，包括题库配置
 					 */
-					getWorkOptions: () => {
-						// 使用 json 深拷贝，防止修改原始配置
-						const workOptions: typeof this.cfg = JSON.parse(JSON.stringify(this.cfg));
+					getWorkOptions: (): CommonWorkOptions => {
+						// 按需字段拷贝：答题流程只消费 CommonWorkOptions 中的字段，
+						// 整 cfg 深拷贝会在每次开题时序列化 notes 等大字符串，热路径开销明显
+						// 题库数组逐项浅拷贝，避免下方 filter/push 影响原始配置
+						const workOptions: CommonWorkOptions = {
+							period: this.cfg.period,
+							thread: this.cfg.thread,
+							upload: this.cfg.upload,
+							stopSecondWhenFinish: this.cfg.stopSecondWhenFinish,
+							redundanceWordsText: this.cfg.redundanceWordsText,
+							answerSeparators: this.cfg.answerSeparators,
+							answererWrappers: (this.cfg.answererWrappers || []).map((aw) => ({ ...aw }))
+						};
 
 						/**
 						 * 过滤掉被禁用的题库
@@ -1405,6 +1431,78 @@ export const CommonProject = Project.create({
 				}
 			},
 			methods() {
+				/** 结果数组内存缓存：update/append 是逐题高频调用，避免每题全量读 tab 存储 */
+				let resultsCache: SimplifyWorkResult[] | undefined;
+				/** 防抖写回定时器 */
+				let flushTimer: ReturnType<typeof setTimeout> | undefined;
+				/** 跨 frame 变更通知令牌：单调递增，避免脚本管理器对相同值不触发 change */
+				let notifyToken = Date.now();
+
+				/**
+				 * 将内存缓存写回 tab 存储（防抖合写，写回后手动发出跨 frame 变更通知）。
+				 * notify:false 跳过 easy-us 内建通知，避免每次写回都触发监听；
+				 * flush 完成后向 tab-change handle 写入通知令牌，效果与内建通知一致
+				 * （MemoryStoreProvider 的 setTab 忽略 opts、本身就会通知，无需补发令牌）
+				 */
+				const flushResults = async () => {
+					flushTimer = undefined;
+					if (resultsCache === undefined) {
+						return;
+					}
+					await $store.setTab(TAB_WORK_RESULTS_KEY, resultsCache, { notify: false });
+					if ($store instanceof GMStoreProvider) {
+						const uid = (await $store.getTab($const.TAB_UID)) as string;
+						$store.set($store.getTabChangeHandleKey(uid, TAB_WORK_RESULTS_KEY), ++notifyToken);
+					}
+				};
+
+				const scheduleFlush = () => {
+					if (flushTimer === undefined) {
+						flushTimer = setTimeout(() => void flushResults(), 750);
+					}
+				};
+
+				/** 取消待冲刷的防抖写回（用于立即写入的场景） */
+				const cancelFlush = () => {
+					if (flushTimer !== undefined) {
+						clearTimeout(flushTimer);
+						flushTimer = undefined;
+					}
+				};
+
+				/** 读取结果数组（优先内存缓存） */
+				const loadResults = async (): Promise<SimplifyWorkResult[]> => {
+					if (resultsCache !== undefined) {
+						return resultsCache;
+					}
+					const data = ((await $store.getTab(TAB_WORK_RESULTS_KEY)) as SimplifyWorkResult[] | undefined) || [];
+					resultsCache = data;
+					return data;
+				};
+
+				// 其他 frame 写入本 key 时使内存缓存失效，防止面板 frame 读到过期数据。
+				// 注册过程内部会读取 tab 存储，非 GM 环境（如构建冒烟）无 GM_getTab，
+				// 吞掉其 rejection 避免未处理异常拖垮宿主
+				try {
+					void Promise.resolve(
+						$store.addTabChangeListener(TAB_WORK_RESULTS_KEY, () => {
+							resultsCache = undefined;
+						})
+					).catch(() => {
+						// 非 GM 环境，跳过失效监听
+					});
+				} catch {
+					// 同步抛出时同样忽略
+				}
+
+				// 页面卸载前冲刷未落盘的结果，防止防抖窗口内的更新丢失
+				window.addEventListener('beforeunload', () => {
+					if (flushTimer !== undefined) {
+						cancelFlush();
+						void flushResults();
+					}
+				});
+
 				return {
 					/**
 					 * 【全量模式】更新指定序号的结果（仅更新该序号，不触碰其他结果）。
@@ -1412,7 +1510,7 @@ export const CommonProject = Project.create({
 					 * 数组长度不足时以空占位结果补齐中间空位（多线程答题结果可能乱序到达）。
 					 */
 					update: async (index: number, result: SimplifyWorkResult): Promise<void> => {
-						const data = (await $store.getTab(TAB_WORK_RESULTS_KEY)) || [];
+						const data = await loadResults();
 						const placeholder = {
 							question: '',
 							searchInfos: [],
@@ -1424,7 +1522,8 @@ export const CommonProject = Project.create({
 							data.push(placeholder);
 						}
 						data[index] = result;
-						await $store.setTab(TAB_WORK_RESULTS_KEY, data);
+						// 内存缓存已更新，写回 tab 存储走防抖（写回后手动发出变更通知触发面板刷新）
+						scheduleFlush();
 						cacheIfFinished(result);
 						CommonEvents.emitWorkerChanged(result);
 					},
@@ -1440,11 +1539,14 @@ export const CommonProject = Project.create({
 					 * 仅当传入数组比当前存储更长时才写入（按位置保留已有最新状态），重复调用无副作用。
 					 */
 					fillAll: async (results: SimplifyWorkResult[]): Promise<void> => {
+						// 全量填充为一次性写入，直接落盘并通知面板（不走防抖），同时同步内存缓存
+						resultsCache = results.slice();
+						cancelFlush();
 						await $store.setTab(TAB_WORK_RESULTS_KEY, results);
 					},
 					append: async (result: SimplifyWorkResult): Promise<void> => {
 						CommonProject.scripts.workResults.cfg.dynamicResults = true;
-						const data = (await $store.getTab(TAB_WORK_RESULTS_KEY)) || [];
+						const data = await loadResults();
 						// 空题目文本不参与匹配（防止多个空标题占位互相覆盖）
 						const index = result.question
 							? data.findIndex((r: SimplifyWorkResult) => r.question === result.question)
@@ -1454,18 +1556,22 @@ export const CommonProject = Project.create({
 						} else {
 							data.push(result);
 						}
-						await $store.setTab(TAB_WORK_RESULTS_KEY, data);
+						// 内存缓存已更新，写回 tab 存储走防抖（写回后手动发出变更通知触发面板刷新）
+						scheduleFlush();
 						cacheIfFinished(result);
 						CommonEvents.emitWorkerChanged(result);
 					},
 					/**
 					 * 清空搜索结果
 					 */
-					clearResults: () => {
-						return $store.setTab(TAB_WORK_RESULTS_KEY, []);
+					clearResults: async () => {
+						// 立即写入并通知面板（不走防抖），同时同步内存缓存
+						resultsCache = [];
+						cancelFlush();
+						await $store.setTab(TAB_WORK_RESULTS_KEY, []);
 					},
-					getResults(): Promise<SimplifyWorkResult[]> | undefined {
-						return $store.getTab(TAB_WORK_RESULTS_KEY) || undefined;
+					getResults(): Promise<SimplifyWorkResult[]> {
+						return loadResults();
 					},
 					/**
 					 * 开始新答题前初始化：清空搜索结果并重置内部状态
@@ -1527,6 +1633,11 @@ export const CommonProject = Project.create({
 							}
 						};
 
+						/** 已渲染的序号元素：数量一致时按 index 原地更新 class，避免整列重建（数据逐题推进的热点路径） */
+						let renderedNums: HTMLElement[] = [];
+						/** 与 renderedNums 对应的最新结果数组 */
+						let renderedResults: SimplifyWorkResult[] = [];
+
 						/** 渲染结果面板 */
 						const render = debounce(async (first: boolean) => {
 							let results: SimplifyWorkResult[] | undefined =
@@ -1541,8 +1652,8 @@ export const CommonProject = Project.create({
 									});
 								}
 
-								// 进度统计：从结果数组派生，与序号状态严格一致
-								const stats = count(results);
+								// 最新结果数组：序号点击回调从中按 index 取值，保证原地更新后点击仍显示最新数据
+								renderedResults = results;
 
 								// 如果序号指向的结果为空，则代表已经被清空，则重新让index变成0
 								if (results[this.cfg.currentResultIndex] === undefined) {
@@ -1552,53 +1663,71 @@ export const CommonProject = Project.create({
 								// 渲染序号结果
 								const resultContainer = h('div', { className: 'work-result-container' });
 
-								/** 基础提示信息 */
-								const baseInfos = [
-									`已搜题: ${stats.requested}/${stats.total}`,
-									`已答题: ${stats.resolved}/${stats.total}`,
-									'⚪ 白色序号：等待处理中',
-									'🔵 蓝边序号：已完成搜索',
-									'🔵 蓝色序号：已搜索已答题',
-									'🔴 红色序号：搜索失败或没答案/不匹配等情况',
-									'',
-									'👉点击序号，查看搜索结果'
-								];
-
-								/** 渲染序号 */
-								const nums = results.map((result, index) => {
-									return h('span', { className: 'search-infos-num', innerText: (index + 1).toString() }, (num) => {
+								// 序号列：数量一致时按 index 原地更新 class，不再整列重建
+								if (renderedNums.length === results.length) {
+									results.forEach((result, index) => {
+										const num = renderedNums[index];
+										// 重置为初始 class 后重新应用状态（setNumStyle 只增不删）
+										num.className = 'search-infos-num';
 										setNumStyle(result, num, index);
-
-										num.onclick = () => {
-											for (const n of nums) {
-												n.classList.remove('active');
-											}
-											num.classList.add('active');
-											// 更新显示序号
-											this.cfg.currentResultIndex = index;
-											// 重新渲染结果列表
-											resultContainer.replaceChildren(createResult(result));
-											// 触发页面题目元素同步器
-											if (this.cfg.questionPositionSyncHandlerType) {
-												state.workResult.questionPositionSyncHandler[this.cfg.questionPositionSyncHandlerType]?.(index);
-											}
-										};
 									});
-								});
+								} else {
+									// 进度统计：从结果数组派生，与序号状态严格一致
+									const stats = count(results);
 
-								/** 问号图标：承载答题进度与序号解释提示，避免整区域 tooltip 阻挡序号点击 */
-								const helpIcon = $ui.tooltip(
-									h(
-										'span',
-										{
-											className: 'search-infos-help',
-											title: baseInfos.join('\n')
-										},
-										'?'
-									)
-								);
+									/** 基础提示信息 */
+									const baseInfos = [
+										`已搜题: ${stats.requested}/${stats.total}`,
+										`已答题: ${stats.resolved}/${stats.total}`,
+										'⚪ 白色序号：等待处理中',
+										'🔵 蓝边序号：已完成搜索',
+										'🔵 蓝色序号：已搜索已答题',
+										'🔴 红色序号：搜索失败或没答案/不匹配等情况',
+										'',
+										'👉点击序号，查看搜索结果'
+									];
 
-								list.replaceChildren(helpIcon, ...nums);
+									/** 渲染序号 */
+									const nums = results.map((result, index) => {
+										return h('span', { className: 'search-infos-num', innerText: (index + 1).toString() }, (num) => {
+											setNumStyle(result, num, index);
+
+											num.onclick = () => {
+												for (const n of nums) {
+													n.classList.remove('active');
+												}
+												num.classList.add('active');
+												// 更新显示序号
+												this.cfg.currentResultIndex = index;
+												// 重新渲染结果列表
+												resultContainer.replaceChildren(createResult(renderedResults[index]));
+												// 触发页面题目元素同步器
+												if (this.cfg.questionPositionSyncHandlerType) {
+													state.workResult.questionPositionSyncHandler[this.cfg.questionPositionSyncHandlerType]?.(
+														index
+													);
+												}
+											};
+										});
+									});
+
+									renderedNums = nums;
+
+									/** 问号图标：承载答题进度与序号解释提示，避免整区域 tooltip 阻挡序号点击 */
+									const helpIcon = $ui.tooltip(
+										h(
+											'span',
+											{
+												className: 'search-infos-help',
+												title: baseInfos.join('\n')
+											},
+											'?'
+										)
+									);
+
+									list.replaceChildren(helpIcon, ...nums);
+								}
+
 								// 初始显示指定序号的结果
 								resultContainer.replaceChildren(createResult(results[this.cfg.currentResultIndex]));
 
