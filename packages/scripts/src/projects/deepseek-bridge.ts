@@ -232,8 +232,7 @@ function normalizeText(text: unknown): string {
 
 /** React/Vue 受控输入框必须走原型 setter，否则状态不更新 */
 function setNativeValue(el: HTMLTextAreaElement | HTMLElement, value: string) {
-	const proto =
-		el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : (HTMLElement.prototype as any);
+	const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : (HTMLElement.prototype as any);
 	const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
 	if (descriptor && descriptor.set) descriptor.set.call(el, value);
 	else (el as any).value = value;
@@ -327,9 +326,7 @@ async function uploadImages(images: string[] | undefined) {
 			const dt = new DataTransfer();
 			dt.items.add(file);
 			if (editor.isContentEditable) {
-				editor.dispatchEvent(
-					new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt })
-				);
+				editor.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
 			} else {
 				// textarea 场景走 file input（如有）
 				const fileInput = document.querySelector<HTMLInputElement>(SELECTORS.fileInput);
@@ -364,9 +361,7 @@ async function clickSend(): Promise<boolean> {
 			btn.click();
 		} else if (editor) {
 			// 按钮未就绪或点击无效：直接回车兜底（DeepSeek 支持回车发送）
-			editor.dispatchEvent(
-				new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true })
-			);
+			editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
 		}
 		// 以"输入框被清空"作为发送成功信号（发送后 DeepSeek 会清空编辑器），
 		// 避免误点无效按钮后傻等完整超时
@@ -467,8 +462,8 @@ function parseBatchResults(reply: string | undefined, questions: BridgeQuestion[
 									.map((a: any) => (typeof a === 'string' ? a : JSON.stringify(a)))
 									.filter((a: string) => a && a.trim())
 							: typeof item.answer === 'string' && item.answer.trim()
-								? [item.answer]
-								: [];
+							? [item.answer]
+							: [];
 						map.set(item.id, {
 							id: item.id,
 							ok: answers.length > 0,
@@ -493,9 +488,7 @@ function parseBatchResults(reply: string | undefined, questions: BridgeQuestion[
 
 	for (const q of questions) {
 		const item = map.get(q.id);
-		results.push(
-			item || { id: q.id, ok: false, error: 'DeepSeek 回复中缺失该题的结果' }
-		);
+		results.push(item || { id: q.id, ok: false, error: 'DeepSeek 回复中缺失该题的结果' });
 	}
 	return results;
 }

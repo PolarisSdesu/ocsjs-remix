@@ -72,7 +72,7 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 	 */
 	private startRootObserver() {
 		const cfg = this.opts.rootObserver;
-		if (!cfg?.enabled || (this.rootObserverTimer !== undefined || this.rootObserver !== undefined)) {
+		if (!cfg?.enabled || this.rootObserverTimer !== undefined || this.rootObserver !== undefined) {
 			return;
 		}
 		const interval = cfg.checkIntervalMs ?? 1000;
@@ -308,15 +308,15 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 			}
 			return new Promise<void>((resolve, reject) => {
 				// 超时兜底：搜题线程挂起（如题库无响应）时不至于永久阻塞。
-			// 默认为题库请求超时 + 10 秒缓冲（与历史行为一致）；消费方可通过 searchTimeoutSeconds 配置更大值，
-			// 与题库请求超时 + 缓冲取最大，保证硬超时始终覆盖底层请求超时。
-			const timeoutSeconds = Math.max(
-				this.opts.searchTimeoutSeconds ?? AnswerWrapperHandlerConfig.timeout_seconds + 10,
-				AnswerWrapperHandlerConfig.timeout_seconds + 10
-			);
-			const timeout = setTimeout(() => {
-				reject(new Error('答题超时！'));
-			}, timeoutSeconds * 1000);
+				// 默认为题库请求超时 + 10 秒缓冲（与历史行为一致）；消费方可通过 searchTimeoutSeconds 配置更大值，
+				// 与题库请求超时 + 缓冲取最大，保证硬超时始终覆盖底层请求超时。
+				const timeoutSeconds = Math.max(
+					this.opts.searchTimeoutSeconds ?? AnswerWrapperHandlerConfig.timeout_seconds + 10,
+					AnswerWrapperHandlerConfig.timeout_seconds + 10
+				);
+				const timeout = setTimeout(() => {
+					reject(new Error('答题超时！'));
+				}, timeoutSeconds * 1000);
 				// 注册搜题完成通知，替代原 setInterval 轮询
 				result.notifyRequested = () => {
 					clearTimeout(timeout);
@@ -627,8 +627,7 @@ export class CustomOCSWorker extends CommonEventEmitter<WorkerEvents> {
 				// 预取被暂停/关闭跳过时结果占位可能尚未初始化，此处兜底
 				initResult(index);
 			}
-			const infos =
-				index === 0 || pendingSearch === undefined ? await doSearch(index) : await pendingSearch;
+			const infos = index === 0 || pendingSearch === undefined ? await doSearch(index) : await pendingSearch;
 			pendingSearch = undefined;
 
 			if (infos !== undefined) {
@@ -660,9 +659,7 @@ export class CustomOCSWorker extends CommonEventEmitter<WorkerEvents> {
  * 等待答题继续（事件驱动）：暂停中时监听 continuate 事件，触发后即刻唤醒，
  * 替代原 200ms setInterval 轮询。监听器在触发/关闭时移除，避免泄漏。
  */
-async function waitForContinuate(
-	worker: CommonEventEmitter<WorkerEvents> & { isStop: boolean; isClose: boolean }
-) {
+async function waitForContinuate(worker: CommonEventEmitter<WorkerEvents> & { isStop: boolean; isClose: boolean }) {
 	if (!worker.isStop || worker.isClose) {
 		return;
 	}

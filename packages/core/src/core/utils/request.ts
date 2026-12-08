@@ -87,8 +87,7 @@ export function request<T extends 'json' | 'text'>(
 
 				// 超时真正取消底层连接：AbortController abort 掉挂起的请求，而不是外层 race 后放任连接挂着
 				const controller = opts.timeoutMs !== undefined ? new AbortController() : undefined;
-				const abortTimer =
-					controller !== undefined ? setTimeout(() => controller.abort(), opts.timeoutMs) : undefined;
+				const abortTimer = controller !== undefined ? setTimeout(() => controller.abort(), opts.timeoutMs) : undefined;
 
 				fet(url, {
 					body: method === 'post' ? JSON.stringify(data) : undefined,

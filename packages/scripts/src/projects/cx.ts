@@ -3090,7 +3090,12 @@ function waitForNewFaceRecognition() {
 			}
 		};
 		observer = new MutationObserver(check);
-		observer.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'style', 'class'] });
+		observer.observe(doc, {
+			childList: true,
+			subtree: true,
+			attributes: true,
+			attributeFilter: ['src', 'style', 'class']
+		});
 		// 立即检查一次（可能识别已经完成）
 		check();
 	});
@@ -3126,7 +3131,12 @@ function waitForFaceRecognition() {
 			}
 		};
 		observer = new MutationObserver(check);
-		observer.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'style', 'class'] });
+		observer.observe(doc, {
+			childList: true,
+			subtree: true,
+			attributes: true,
+			attributeFilter: ['src', 'style', 'class']
+		});
 		// 立即检查一次（可能识别已经完成）
 		check();
 	});

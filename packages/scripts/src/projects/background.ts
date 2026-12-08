@@ -1547,9 +1547,7 @@ export const BackgroundProject = Project.create({
 			oncomplete() {
 				if (self !== top) return;
 
-				const matches = [CXProject.scripts.studyDispatcher.matches]
-					.flat()
-					.map((m) => (Array.isArray(m) ? m[1] : m));
+				const matches = [CXProject.scripts.studyDispatcher.matches].flat().map((m) => (Array.isArray(m) ? m[1] : m));
 
 				const url = window.location.href;
 				const match = matches.some((regex) => {

@@ -59,7 +59,7 @@ export interface DeepSeekTask {
 	options?: string;
 	/** 批量协议：整组题目（存在时优先于顶层 title/options，旧版伴生脚本不识别则降级兼容） */
 	questions?: DeepSeekQuestion[];
-		/** 题目图片（dataURL 或 URL），顺序对应题干中的 [图片N] 占位符；超限 dataURL 发送前可能被压缩为小尺寸 JPEG（bridge 端对两种来源均兼容） */
+	/** 题目图片（dataURL 或 URL），顺序对应题干中的 [图片N] 占位符；超限 dataURL 发送前可能被压缩为小尺寸 JPEG（bridge 端对两种来源均兼容） */
 	images?: string[];
 }
 
@@ -265,8 +265,8 @@ async function sendBatchTaskAndWait(
 	const results = Array.isArray((result as DeepSeekBatchResult).results)
 		? (result as DeepSeekBatchResult).results!
 		: task.questions.length === 1 && result.answers?.length
-			? [{ id: task.questions[0].id, ok: true, answers: result.answers }]
-			: [];
+		? [{ id: task.questions[0].id, ok: true, answers: result.answers }]
+		: [];
 	const byId = new Map(results.map((r) => [String(r.id), r]));
 	return task.questions.map((q) => {
 		const item = byId.get(String(q.id));

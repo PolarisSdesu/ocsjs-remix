@@ -152,7 +152,10 @@ export function imageToBase64(source: string | HTMLImageElement): Promise<string
  * 仅 png/webp 保留原格式（png 需无损，webp 支持有损导出）。
  */
 function inferMimeFromUrl(url: string): string {
-	const ext = url.split(/[?#]/)[0].toLowerCase().match(/\.(png|jpe?g|webp|gif|bmp|svg)$/)?.[1];
+	const ext = url
+		.split(/[?#]/)[0]
+		.toLowerCase()
+		.match(/\.(png|jpe?g|webp|gif|bmp|svg)$/)?.[1];
 	switch (ext) {
 		case 'png':
 			return 'image/png';

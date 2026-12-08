@@ -43,7 +43,11 @@ import {
 } from '../utils/answerer-device-flow';
 import type { DeviceCodeInfo } from '../utils/answerer-device-flow';
 import { confirmRiskyAnswerWrappers } from '../utils/answer-wrapper-security';
-import { createDeepSeekAnswererWrapper, DEEPSEEK_ANSWERER_NAME, setDeepSeekBatchMode } from '../utils/deepseek-answerer';
+import {
+	createDeepSeekAnswererWrapper,
+	DEEPSEEK_ANSWERER_NAME,
+	setDeepSeekBatchMode
+} from '../utils/deepseek-answerer';
 import { initEdgeMinimize } from '../utils/edge-minimize';
 import {
 	createAnswererWrapperSection,
