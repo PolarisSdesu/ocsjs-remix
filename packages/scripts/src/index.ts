@@ -13,6 +13,7 @@ export { CommonProject } from './projects/common';
 export { CXProject } from './projects/cx';
 export { RenderScript } from './render';
 export { logoSvg } from './utils/ui';
+export { startDeepSeekBridge } from './projects/deepseek-bridge';
 export {
 	setAnswererDeviceFlowProvider,
 	getAnswererDeviceFlowProvider,

@@ -29,7 +29,7 @@ if (
 	return;
 }
 
-const { start, definedProjects, CommonProject, RenderScript, logoSvg } = OCS;
+const { start, definedProjects, CommonProject, RenderScript, logoSvg, startDeepSeekBridge } = OCS;
 
 // 预设题库配置设备授权流渠道（OAuth 2.0 Device Authorization Grant，配置经 GM 加密通道同步，全程不在当前页面暴露）
 // 对接方案：.codebuddy/plans/题库配置设备授权流-对接方案.md
@@ -43,6 +43,13 @@ const infos = GM_info;
 
 (function () {
 	'use strict';
+
+	// DeepSeek 网页答题的应答端：主脚本经 @match 注入 chat.deepseek.com，
+	// 该页面只跑桥接监听，不启动 OCS 面板（协议见 src/projects/deepseek-bridge.ts）
+	if (location.hostname === 'chat.deepseek.com') {
+		startDeepSeekBridge();
+		return;
+	}
 
 	const projects = definedProjects();
 

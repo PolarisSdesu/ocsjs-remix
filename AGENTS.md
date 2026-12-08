@@ -21,8 +21,8 @@ packages/
     src/projects/background.ts  # 调试后台、题库缓存、日志
     src/utils/                  # 工具：work.ts(答题封装)、deepseek-answerer.ts(AI 桥)、font-decrypt/ 等
     src/index.ts                # 导出入口（definedProjects 在此组装）
-    entry.js / entry.common.js  # 用户脚本入口（主版 / 全域名通用版）
-    assets/deepseek-bridge.user.js  # DeepSeek 伴生脚本（独立安装，运行于 chat.deepseek.com）
+    entry.js / entry.common.js  # 用户脚本入口（主版 / 全域名通用版，按域名分流 OCS 与 DeepSeek 桥）
+    src/projects/deepseek-bridge.ts # DeepSeek 网页答题应答端（注入 chat.deepseek.com，与 deepseek-answerer.ts 配对）
     assets/less / assets/css    # 样式源码与编译产物
   utils/      # @ocsjs/utils：userscript 头部构建器（createUserScript/createMetaFile）
 scripts/      # Node 构建脚本（gulp）：build-core.js(完整构建)、build-style.js(样式)、dev-core.js(开发)
@@ -69,7 +69,7 @@ pnpm test
 
 1. **core 包必须保持平台无关**。平台逻辑（选择器、域名、业务流程）只允许出现在 `packages/scripts/src/projects/`。
 2. **题库体系**：`AnswererWrapper`（core/interface.ts）是题库配置的统一格式，`defaultAnswerWrapperHandler` 走 HTTP；特殊答题器（如 DeepSeek 桥接 `deepseek://` 前缀）在 `utils/work.ts` 的 `searchWithAnswerers` 分流。新增特殊答题器时：检测函数 + 分流 + 探针（`utils/ui.ts` probeAnswerer）三处都要接。
-3. **DeepSeek 桥接协议**：`utils/deepseek-answerer.ts` 与 `assets/deepseek-bridge.user.js` 是协议两端（GM 存储键 `OCS_DS_TASK_V1`/`OCS_DS_RESULT_V1`），**任何一侧的协议改动必须同步另一侧**，并保持对旧格式的向后兼容。
+3. **DeepSeek 桥接协议**：`utils/deepseek-answerer.ts`（OCS 侧，发任务）与 `projects/deepseek-bridge.ts`（应答端，运行于 chat.deepseek.com，入口按域名分流）是协议两端（GM 存储键 `OCS_DS_TASK_V1`/`OCS_DS_RESULT_V1`），**任何一侧的协议改动必须同步另一侧**，并保持对旧格式的向后兼容。主脚本 `@match` 同时覆盖超星与 chat.deepseek.com（见 scripts/build-core.js 的 match 配置）。
 4. **definedProjects()**（`scripts/src/index.ts`）决定哪些平台生效；已删除的平台不要恢复。
 5. **GM 存储写入要节制**：GM_setValue 是全量序列化，大对象（缓存、日志）必须用 tab 域存储 + 防抖，参考 `background.ts` 的 QuestionCache 实现与 `font-decrypt/ref-table.ts` 的"为何不用 GM 存储"注释。
 6. **轮询优先换 MutationObserver**：DOM 等待一律用 MO（参考 `utils/font-decrypt/decryptor.ts` 的既有模式），命中后必须 `disconnect()`；跨 iframe 变量等无法 MO 的场景才允许轮询，且必须带退避和超时上限。
@@ -78,8 +78,7 @@ pnpm test
 
 - [ ] 三个包 tsc 零错误
 - [ ] `gulp -f scripts/build-core.js` 完整构建成功（含 resolver 222 项单测）
-- [ ] 产物冒烟：`dist/index.js` 可被加载（Node 下需 DOM shim，见 scripts/build-core.js 的 browser-env 用法）、UMD 全局 `OCS` 导出完整
-- [ ] 改了桥接协议时，伴生脚本 `node --check assets/deepseek-bridge.user.js` 语法通过
+- [ ] 产物冒烟：`dist/index.js` 可被加载（Node 下需 DOM shim，见 scripts/build-core.js 的 browser-env 用法）、UMD 全局 `OCS` 导出完整、`startDeepSeekBridge` 在导出列表中
 
 ## 已知坑
 

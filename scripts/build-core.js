@@ -95,7 +95,11 @@ function createOptions(ocs) {
 				// 智慧树阿里云资源，应用： 图片题资源访问
 				'aliyuncs.com'
 			],
-			match: matchMetadata,
+			match: [
+				...matchMetadata,
+				// DeepSeek 网页答题的应答端：主脚本同时注入 DeepSeek 页面（入口按域名分流）
+				'https://chat.deepseek.com/*'
+			],
 			grant: [
 				'GM_info',
 				'GM_getTab',

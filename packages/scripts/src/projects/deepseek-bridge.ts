@@ -1,0 +1,606 @@
+/**
+ * DeepSeek AI 网页答题 —— 应答端（桥接另一半）
+ *
+ * 与 utils/deepseek-answerer.ts（OCS 侧，发任务）配对：本模块运行在
+ * chat.deepseek.com 页面（主脚本经 @match 注入），监听 GM 存储中的答题任务，
+ * 自动在 DeepSeek 网页对话中发送提问（含图片上传），等待回复并解析 JSON 回传。
+ *
+ * 桥接协议：
+ * - 任务 OCS_DS_TASK_V1：{ id, kind: 'ping'|'question', type, title, options, images, questions? }
+ *   - questions 存在时为批量任务（一组题目一次对话往返），否则为单题（向后兼容）
+ * - 结果 OCS_DS_RESULT_V1：{ id, ok, answers? } 或 { id, ok, results: [{id, ok, answers}] }
+ *
+ * 由入口脚本（entry*.js）按域名分流调用，DeepSeek 页面上不启动 OCS 面板。
+ */
+
+/** GM 存储桥接键（与 utils/deepseek-answerer.ts 保持一致） */
+const TASK_KEY = 'OCS_DS_TASK_V1';
+const RESULT_KEY = 'OCS_DS_RESULT_V1';
+/** GM 监听失效时的轮询兜底间隔 */
+const POLL_INTERVAL_MS = 1000;
+/** 等待回复总超时 */
+const REPLY_TIMEOUT_MS = 220 * 1000;
+/** 回复稳定判定：内容持续该时长不变视为生成结束 */
+const REPLY_STABLE_MS = 2500;
+/** 最短等待（思考阶段可能长时间无正文） */
+const MIN_REPLY_WAIT_MS = 15 * 1000;
+/** 发送按钮可用等待上限 */
+const SEND_ENABLE_TIMEOUT_MS = 30 * 1000;
+/** 图片上传后等待 */
+const UPLOAD_WAIT_MS = 2500;
+/** 最多同时上传的题目图片数 */
+const MAX_UPLOAD_IMAGES = 3;
+
+/** 批量任务中的单题（与 deepseek-answerer.ts 的 DeepSeekQuestion 一致） */
+interface BridgeQuestion {
+	id: string;
+	type?: string;
+	title?: string;
+	options?: string;
+}
+
+/** 发来的任务（单题与批量字段并存，按 questions 是否为数组区分） */
+interface BridgeTask {
+	id: string;
+	kind: 'ping' | 'question';
+	type?: string;
+	title?: string;
+	options?: string;
+	images?: string[];
+	questions?: BridgeQuestion[];
+}
+
+/** 单题结果 */
+interface BridgeQuestionResult {
+	id: string;
+	ok: boolean;
+	answers?: string[];
+	error?: string;
+}
+
+/** 回传结果（单题与批量字段并存） */
+interface BridgeResult {
+	id: string;
+	ok: boolean;
+	answers?: string[];
+	results?: BridgeQuestionResult[];
+	error?: string;
+}
+
+/** DeepSeek 页面操作用的选择器集合（网页 DOM 变化频繁，失效时优先调整这里） */
+const SELECTORS = {
+	editor: [
+		'textarea[placeholder*="DeepSeek"]',
+		'textarea[placeholder*="发送"]',
+		'textarea[placeholder*="消息"]',
+		'div[contenteditable="true"]',
+		'textarea'
+	].join(','),
+	fileInput: 'input[type="file"]',
+	sendButton: [
+		'button[aria-label*="发送"]',
+		'button[aria-label*="Send"]',
+		'button[type="submit"]',
+		'[role="button"][aria-label*="发送"]',
+		'button[class*="send"]',
+		'[class*="send"] button',
+		'[role="button"][class*="send"]'
+	].join(','),
+	stopButton: [
+		'button[aria-label*="停止"]',
+		'button[aria-label*="Stop"]',
+		'[role="button"][aria-label*="停止"]',
+		'button[class*="stop"]',
+		'[role="button"][class*="stop"]'
+	].join(','),
+	assistantMessage: '.ds-markdown, [class*="ds-markdown"], [class*="markdown"]'
+};
+
+// ======================= GM 存储桥 =======================
+
+/** 部分脚本管理器会把存储对象序列化为字符串，读取时兼容解析一次 */
+function normalizeStoredValue(value: any): any {
+	if (typeof value !== 'string') return value;
+	const text = value.trim();
+	if ((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('[') && text.endsWith(']'))) {
+		try {
+			return JSON.parse(text);
+		} catch {
+			return value;
+		}
+	}
+	return value;
+}
+
+async function gmGet(key: string, fallback: any = null): Promise<any> {
+	try {
+		const value = await GM_getValue(key, fallback);
+		return value === undefined ? fallback : normalizeStoredValue(value);
+	} catch {
+		return fallback;
+	}
+}
+
+async function gmSet(key: string, value: any): Promise<void> {
+	try {
+		await GM_setValue(key, value);
+	} catch (err) {
+		console.error('[OCS-DS] GM_setValue 失败:', err);
+	}
+}
+
+/**
+ * 监听 GM 存储键变化：GM_addValueChangeListener + 轮询双保险，同值去重
+ * @returns 取消监听函数
+ */
+function watchKey(key: string, callback: (value: any) => void): () => void {
+	let stopped = false;
+	let lastSignature = '__OCS_DS_INIT__';
+	let listenerId: unknown = null;
+
+	function deliver(value: any) {
+		if (stopped) return;
+		let signature: string;
+		try {
+			signature = JSON.stringify(value);
+		} catch {
+			signature = String(value);
+		}
+		if (signature === lastSignature) return;
+		lastSignature = signature;
+		Promise.resolve()
+			.then(() => callback(value))
+			.catch((err) => console.error('[OCS-DS] watch 回调异常:', err));
+	}
+
+	try {
+		if (typeof GM_addValueChangeListener === 'function') {
+			listenerId = GM_addValueChangeListener(key, (_name: string, _old: any, newValue: any, remote: boolean) => {
+				if (remote) deliver(normalizeStoredValue(newValue));
+			});
+		}
+	} catch (err) {
+		console.warn('[OCS-DS] GM_addValueChangeListener 不可用，退化为轮询:', err);
+	}
+
+	const timer = setInterval(async () => {
+		deliver(await gmGet(key));
+	}, POLL_INTERVAL_MS);
+
+	return () => {
+		stopped = true;
+		clearInterval(timer);
+		if (listenerId != null && typeof GM_removeValueChangeListener === 'function') {
+			try {
+				GM_removeValueChangeListener(listenerId as number);
+			} catch {
+				/* ignore */
+			}
+		}
+	};
+}
+
+// ======================= 通用工具 =======================
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor<T>(fn: () => T | null | undefined, timeoutMs: number, intervalMs = 300): Promise<T | null> {
+	const end = Date.now() + timeoutMs;
+	while (Date.now() < end) {
+		try {
+			const value = await fn();
+			if (value) return value;
+		} catch {
+			/* 元素可能正在重渲染 */
+		}
+		await sleep(intervalMs);
+	}
+	return null;
+}
+
+function normalizeText(text: unknown): string {
+	return String(text || '')
+		.replace(/\u00a0/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+/** React/Vue 受控输入框必须走原型 setter，否则状态不更新 */
+function setNativeValue(el: HTMLTextAreaElement | HTMLElement, value: string) {
+	const proto =
+		el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : (HTMLElement.prototype as any);
+	const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+	if (descriptor && descriptor.set) descriptor.set.call(el, value);
+	else (el as any).value = value;
+}
+
+function dispatchInput(el: HTMLElement) {
+	try {
+		el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+	} catch {
+		el.dispatchEvent(new Event('input', { bubbles: true }));
+	}
+}
+
+function isVisible(el: Element | null): boolean {
+	if (!el) return false;
+	return (el as HTMLElement).offsetParent !== null || el.getClientRects().length > 0;
+}
+
+// ======================= DeepSeek 页面操作 =======================
+
+function findEditor(): HTMLElement | null {
+	const editors = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.editor));
+	return editors.find((el) => isVisible(el)) || editors[0] || null;
+}
+
+function findSendButton(): HTMLElement | null {
+	const buttons = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.sendButton));
+	return buttons.find((el) => isVisible(el)) || null;
+}
+
+/** 把文本填入输入框（textarea 或 contenteditable） */
+async function fillEditor(text: string): Promise<HTMLElement> {
+	const editor = await waitFor(findEditor, 15000);
+	if (!editor) throw new Error('未找到 DeepSeek 输入框');
+	editor.focus();
+
+	if (editor.isContentEditable) {
+		// contenteditable：execCommand 插入，保证触发框架监听
+		const selection = window.getSelection();
+		if (selection) {
+			selection.removeAllRanges();
+			const range = document.createRange();
+			range.selectNodeContents(editor);
+			selection.addRange(range);
+		}
+		document.execCommand('insertText', false, text);
+		dispatchInput(editor);
+	} else {
+		setNativeValue(editor as HTMLTextAreaElement, text);
+		dispatchInput(editor);
+	}
+	return editor;
+}
+
+/** dataURL 或图片 URL 转 Blob（普通 URL 走 GM_xmlhttpRequest 绕过 CORS） */
+async function toBlob(src: string): Promise<Blob | null> {
+	try {
+		if (src.startsWith('data:')) {
+			const res = await fetch(src);
+			return await res.blob();
+		}
+		return await new Promise<Blob>((resolve, reject) => {
+			if (typeof GM_xmlhttpRequest !== 'function') {
+				reject(new Error('GM_xmlhttpRequest 不可用'));
+				return;
+			}
+			GM_xmlhttpRequest({
+				method: 'GET',
+				url: src,
+				responseType: 'blob',
+				onload: (res) => resolve(res.response as Blob),
+				onerror: () => reject(new Error('图片下载失败'))
+			});
+		});
+	} catch {
+		return null;
+	}
+}
+
+/** 尽力上传题目图片（Blob 经 DataTransfer 以 paste 事件注入输入框） */
+async function uploadImages(images: string[] | undefined) {
+	if (!images || images.length === 0) return;
+	for (const src of images.slice(0, MAX_UPLOAD_IMAGES)) {
+		try {
+			const blob = await toBlob(src);
+			if (!blob) continue;
+			const file = new File([blob], `question-${Date.now()}.png`, { type: blob.type || 'image/png' });
+			const editor = findEditor();
+			if (!editor) continue;
+			const dt = new DataTransfer();
+			dt.items.add(file);
+			if (editor.isContentEditable) {
+				editor.dispatchEvent(
+					new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt })
+				);
+			} else {
+				// textarea 场景走 file input（如有）
+				const fileInput = document.querySelector<HTMLInputElement>(SELECTORS.fileInput);
+				if (fileInput) {
+					const inputDt = new DataTransfer();
+					inputDt.items.add(file);
+					fileInput.files = inputDt.files;
+					fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+				}
+			}
+			await sleep(UPLOAD_WAIT_MS);
+		} catch (err) {
+			console.warn('[OCS-DS] 图片上传失败（忽略，继续发文字）:', err);
+		}
+	}
+}
+
+async function clickSend(): Promise<boolean> {
+	// 等待发送按钮可用（上传图片期间会被禁用）
+	const button = await waitFor(() => {
+		const btn = findSendButton();
+		return btn ? btn : null;
+	}, SEND_ENABLE_TIMEOUT_MS);
+	if (button) {
+		(button as HTMLElement).click();
+		return true;
+	}
+	// 兜底：在编辑器里模拟回车
+	const editor = findEditor();
+	if (editor) {
+		editor.dispatchEvent(
+			new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true })
+		);
+		return true;
+	}
+	return false;
+}
+
+/** 收集最后一轮助手回复文本 */
+function getLastAssistantText(): string {
+	const messages = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.assistantMessage));
+	for (let i = messages.length - 1; i >= 0; i -= 1) {
+		const el = messages[i];
+		if (el && isVisible(el) && normalizeText(el.innerText)) {
+			return el.innerText;
+		}
+	}
+	return '';
+}
+
+async function waitReply(): Promise<string> {
+	const start = Date.now();
+	let lastText = '';
+	let lastChangeAt = Date.now();
+	let lastLength = -1;
+
+	while (Date.now() - start < REPLY_TIMEOUT_MS) {
+		await sleep(800);
+		const text = getLastAssistantText();
+		const length = normalizeText(text).length;
+		if (text && length !== lastLength) {
+			lastLength = length;
+			lastChangeAt = Date.now();
+		}
+		if (text && text !== lastText) {
+			lastText = text;
+		}
+		const waitedEnough = Date.now() - start >= MIN_REPLY_WAIT_MS;
+		const stable = Date.now() - lastChangeAt >= REPLY_STABLE_MS;
+		// 正在生成时会出现停止按钮，消失即代表生成结束
+		const generating = Boolean(document.querySelector(SELECTORS.stopButton));
+		if (waitedEnough && stable && !generating && normalizeText(lastText)) {
+			return lastText;
+		}
+	}
+	return lastText;
+}
+
+/** 从回复中解析 {"answers": [...]}（兼容 ```json 包裹） */
+function parseAnswers(reply: string | undefined): string[] | null {
+	if (!reply) return null;
+	const text = reply.replace(/```(?:json)?/g, '');
+	const match = text.match(/\{[\s\S]*\}/);
+	if (!match) return null;
+	try {
+		const data = JSON.parse(match[0]);
+		if (Array.isArray(data.answers)) {
+			const answers = (data.answers as any[])
+				.map((a) => (typeof a === 'string' ? a : JSON.stringify(a)))
+				.filter((a) => a && a.trim());
+			return answers.length ? answers : null;
+		}
+		if (typeof data.answer === 'string' && data.answer.trim()) {
+			return [data.answer];
+		}
+	} catch {
+		/* JSON 损坏，按失败处理 */
+	}
+	return null;
+}
+
+/** 从回复中解析批量结果 {"results": [{"id", "answers"}]}，缺失的题目 id 返回错误条目 */
+function parseBatchResults(reply: string | undefined, questions: BridgeQuestion[]): BridgeQuestionResult[] {
+	const results: BridgeQuestionResult[] = [];
+	const map = new Map<string, BridgeQuestionResult>();
+
+	if (reply) {
+		const text = reply.replace(/```(?:json)?/g, '');
+		const match = text.match(/\{[\s\S]*\}/);
+		if (match) {
+			try {
+				const data = JSON.parse(match[0]);
+				const list: any[] = Array.isArray(data.results) ? data.results : [];
+				for (const item of list) {
+					if (item && typeof item.id === 'string') {
+						const answers: string[] = Array.isArray(item.answers)
+							? item.answers
+									.map((a: any) => (typeof a === 'string' ? a : JSON.stringify(a)))
+									.filter((a: string) => a && a.trim())
+							: typeof item.answer === 'string' && item.answer.trim()
+								? [item.answer]
+								: [];
+						map.set(item.id, {
+							id: item.id,
+							ok: answers.length > 0,
+							answers,
+							error: answers.length ? undefined : '答案为空'
+						});
+					}
+				}
+			} catch {
+				/* JSON 损坏，下方统一按失败处理 */
+			}
+		}
+	}
+
+	// 兜底：模型误用单题格式回复且只有一题时，把整段解析结果归属该题
+	if (map.size === 0 && questions.length === 1) {
+		const answers = parseAnswers(reply);
+		if (answers) {
+			map.set(questions[0].id, { id: questions[0].id, ok: true, answers });
+		}
+	}
+
+	for (const q of questions) {
+		const item = map.get(q.id);
+		results.push(
+			item || { id: q.id, ok: false, error: 'DeepSeek 回复中缺失该题的结果' }
+		);
+	}
+	return results;
+}
+
+// ======================= 提示词 =======================
+
+/** 题型中文标签 */
+function typeLabel(type: string | undefined): string {
+	switch (type) {
+		case 'single':
+			return '单选题';
+		case 'multiple':
+			return '多选题';
+		case 'judgement':
+			return '判断题';
+		case 'completion':
+			return '填空题（可能有多个空）';
+		default:
+			return '题目';
+	}
+}
+
+function questionBlock(q: BridgeQuestion, withId: boolean): string {
+	const lines: string[] = [];
+	if (withId) lines.push(`【id: ${q.id}】`);
+	lines.push(`（${typeLabel(q.type)}）`);
+	if (q.title) lines.push(`题目：${q.title}`);
+	if (q.options) lines.push('选项：', q.options);
+	return lines.join('\n');
+}
+
+function buildPrompt(task: BridgeTask): string {
+	const lines = [
+		`你是在线答题助手。下面是一道${typeLabel(task.type)}，请直接给出答案。`,
+		'只返回 JSON，不要输出任何其他文字或解释，格式：{"answers": ["答案1", "答案2"]}',
+		'- 单选题：answers 只有一个元素，内容为正确选项的完整原文；',
+		'- 多选题：answers 为所有正确选项的完整原文，按选项顺序排列；',
+		'- 判断题：answers 为 ["正确"] 或 ["错误"]；',
+		'- 填空题：answers 按空的顺序给出每个空的答案；',
+		'- 无法确定答案时：answers 为 [""]。'
+	];
+	if (task.title) lines.push('', `题目：${task.title}`);
+	if (task.options) lines.push('', '选项：', task.options);
+	if (task.images && task.images.length) {
+		lines.push('', '（题目附带的图片已一并发送，请结合图片作答）');
+	}
+	return lines.join('\n');
+}
+
+function buildBatchPrompt(task: BridgeTask): string {
+	const questions = task.questions || [];
+	const lines = [
+		`你是在线答题助手。下面是 ${questions.length} 道题目，请逐题给出答案。`,
+		'只返回 JSON，不要输出任何其他文字或解释，格式：',
+		'{"results": [{"id": <原样回传题目id>, "answers": ["答案1"]}, ...]}',
+		'- 单选题：answers 只有一个元素，内容为正确选项的完整原文；',
+		'- 多选题：answers 为所有正确选项的完整原文，按选项顺序排列；',
+		'- 判断题：answers 为 ["正确"] 或 ["错误"]；',
+		'- 填空题：answers 按空的顺序给出每个空的答案；',
+		'- id 必须原样回传题目前的 id；无法确定答案时：answers 为 [""]。',
+		'',
+		...questions.map((q) => questionBlock(q, true))
+	];
+	if (task.images && task.images.length) {
+		lines.push('', '（题目附带的图片已一并发送，请结合图片作答）');
+	}
+	return lines.join('\n');
+}
+
+// ======================= 任务处理 =======================
+
+/** 单任务串行，忽略并发 */
+let processing = false;
+
+async function handleTask(task: BridgeTask) {
+	if (!task || typeof task.id !== 'string') return;
+	if (processing) return;
+	processing = true;
+
+	try {
+		if (task.kind === 'ping') {
+			await gmSet(RESULT_KEY, { id: task.id, ok: true, answers: ['pong'] });
+			return;
+		}
+		if (task.kind !== 'question') return;
+
+		const batch = Array.isArray(task.questions) && task.questions.length > 0;
+		const prompt = batch ? buildBatchPrompt(task) : buildPrompt(task);
+
+		/** 发送失败或解析失败重试一次（页面加载慢 / 模型输出不稳定等瞬时问题） */
+		for (let attempt = 0; attempt < 2; attempt += 1) {
+			try {
+				await fillEditor(prompt);
+				await uploadImages(task.images);
+				const sent = await clickSend();
+				if (!sent) throw new Error('未能点击发送按钮');
+
+				const reply = await waitReply();
+				if (batch) {
+					const results = parseBatchResults(reply, task.questions || []);
+					if (results.some((r) => r.ok) || attempt === 1) {
+						await gmSet(RESULT_KEY, {
+							id: task.id,
+							ok: results.every((r) => r.ok),
+							results
+						});
+						return;
+					}
+				} else {
+					const answers = parseAnswers(reply);
+					if (answers) {
+						await gmSet(RESULT_KEY, { id: task.id, ok: true, answers });
+						return;
+					}
+					if (attempt === 1) {
+						await gmSet(RESULT_KEY, {
+							id: task.id,
+							ok: false,
+							error: 'DeepSeek 回复无法解析为 JSON 答案'
+						});
+					}
+				}
+			} catch (err) {
+				if (attempt === 1) {
+					await gmSet(RESULT_KEY, {
+						id: task.id,
+						ok: false,
+						error: (err as Error)?.message || '发送失败'
+					});
+				}
+				await sleep(1500);
+			}
+		}
+	} finally {
+		processing = false;
+	}
+}
+
+// ======================= 启动 =======================
+
+/**
+ * 启动 DeepSeek 桥接应答端（仅应在 chat.deepseek.com 页面调用）
+ */
+export function startDeepSeekBridge() {
+	console.log('[OCS-DS] DeepSeek 桥接已启动（ocsjs-remix 内置）');
+	// 启动时清掉可能残留的旧任务，避免脚本更新刷新页面后误答旧题
+	gmSet(TASK_KEY, null);
+	watchKey(TASK_KEY, (task) => {
+		handleTask(task as BridgeTask);
+	});
+}

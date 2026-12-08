@@ -32,13 +32,9 @@
 
 从源码构建（见下文），然后把 `dist/ocs.user.js` 拖入脚本管理器安装（或新建脚本粘贴内容）。
 
-### 3.（可选）安装 DeepSeek AI 答题伴生脚本
+3. 勾选 AI 答题：OCS 面板 → 通用 → 自动答题 → 勾选「**DeepSeek AI 网页答题**」
 
-1. 新建脚本，粘贴 `packages/scripts/assets/deepseek-bridge.user.js` 的内容（运行于 `chat.deepseek.com`）
-2. 打开并登录 [chat.deepseek.com](https://chat.deepseek.com/)，标签页保持开启
-3. OCS 面板 → 通用 → 自动答题 → 勾选「**DeepSeek AI 网页答题**」
-
-之后超星的答题流程中，题干+选项会自动批量发给 DeepSeek（5 题一组一轮对话），答案由 OCS 自动匹配选项并回填。未配置题库时它也可作为独立答题来源。
+主脚本已内置 DeepSeek 桥接（会自动注入 [chat.deepseek.com](https://chat.deepseek.com/) 页面），**无需再单独安装伴生脚本**——只需在浏览器中打开并登录 DeepSeek 网页对话，答题时该标签页保持开启即可。答题流程中题干+选项会自动批量发给 DeepSeek（5 题一组一轮对话），答案由 OCS 自动匹配选项并回填。未配置题库时它也可作为独立答题来源。
 
 ### 4. 配置题库（可选，与 AI 答题互补）
 
@@ -60,7 +56,7 @@ node node_modules/gulp/bin/gulp.js -f scripts/build-core.js
 
 | 文件 | 说明 |
 |---|---|
-| `ocs.user.js` | 主脚本（超星页面自动运行） |
+| `ocs.user.js` | 主脚本（超星页面自动运行；同时注入 chat.deepseek.com 作为 AI 答题应答端） |
 | `ocs.common.user.js` | 全域名通用版 |
 | `ocs.meta.js` | 脚本元信息 |
 | `index.js` / `core.js` | UMD 库（开发调试用，全局名 `OCS`） |
