@@ -5,10 +5,8 @@ import { CommonProject } from './projects/common';
 
 /** 全局禁用悬浮提示气泡：easy-us 内部（配置元素/窗口标题栏等）与本项目代码均经 $ui.tooltip 挂载，
  * 统一替换为直通函数即可整体去除，无需逐处删除调用 */
-{
-	const noopTooltip = (el: HTMLElement) => el;
-	($ui as any).tooltip = noopTooltip;
-}
+const noopTooltip = (el: HTMLElement) => el;
+($ui as any).tooltip = noopTooltip;
 
 /** 导出所有的 OCS 核心模块 */
 export * from '@ocsjs/core';

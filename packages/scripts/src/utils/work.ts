@@ -12,12 +12,7 @@ import { $ui, $message, $modal, MessageElement, Script, h, CommonEventEmitter, c
 import { CommonEvents, CommonProject } from '../projects/common';
 import { $console, BackgroundProject } from '../projects/background';
 import { CommonWorkOptions } from '.';
-import {
-	deepSeekAnswererHandler,
-	isDeepSeekAnswererWrapper,
-	probeDeepSeekBridge,
-	DEEPSEEK_ANSWERER_NAME
-} from './deepseek-answerer';
+import { deepSeekAnswererHandler, isDeepSeekAnswererWrapper, probeDeepSeekBridge } from './deepseek-answerer';
 import { createIframeControlSession } from './iframe-control-bar';
 import {
 	buildAnswererEnv,

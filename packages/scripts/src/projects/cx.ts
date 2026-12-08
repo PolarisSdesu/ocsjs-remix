@@ -1985,7 +1985,6 @@ export async function study(opts: typeof CXProject.scripts.study.cfg) {
 		return new Promise<boolean>((resolve) => {
 			let settled = false;
 			const frames: HTMLIFrameElement[] = [];
-			let observer: MutationObserver | undefined;
 
 			const stop = (found: boolean) => {
 				if (settled) {
@@ -2000,7 +1999,7 @@ export async function study(opts: typeof CXProject.scripts.study.cfg) {
 
 			const onLoad = () => stop(true);
 
-			observer = new MutationObserver((mutations) => {
+			const observer = new MutationObserver((mutations) => {
 				for (const mutation of mutations) {
 					for (const node of Array.from(mutation.addedNodes)) {
 						if (node.nodeName === 'IFRAME') {
@@ -3069,7 +3068,6 @@ function waitForNewFaceRecognition() {
 		// 人脸弹窗位于顶层文档（与脚本同源可访问），其出现/消失由 DOM 变化驱动，
 		// 改用 MutationObserver 代替固定轮询
 		const doc = top?.document || document;
-		let observer: MutationObserver | undefined;
 		const check = () => {
 			// 人脸元素有时候 src 属性为空字符串，所以这里需要判断 src 是否为空字符串，如是则人脸识别会出现。
 			const active = hasNewFaceRecognition();
@@ -3089,7 +3087,7 @@ function waitForNewFaceRecognition() {
 				resolve();
 			}
 		};
-		observer = new MutationObserver(check);
+		const observer = new MutationObserver(check);
 		observer.observe(doc, {
 			childList: true,
 			subtree: true,
@@ -3110,7 +3108,6 @@ function waitForFaceRecognition() {
 		// 人脸弹窗位于顶层文档（与脚本同源可访问），其出现/消失由 DOM 变化驱动，
 		// 改用 MutationObserver 代替固定轮询
 		const doc = top?.document || document;
-		let observer: MutationObserver | undefined;
 		const check = () => {
 			// 人脸元素有时候 src 属性为空字符串，所以这里需要判断 src 是否为空字符串，如是则人脸识别会出现。
 			const active = hasFaceRecognition();
@@ -3130,7 +3127,7 @@ function waitForFaceRecognition() {
 				resolve();
 			}
 		};
-		observer = new MutationObserver(check);
+		const observer = new MutationObserver(check);
 		observer.observe(doc, {
 			childList: true,
 			subtree: true,

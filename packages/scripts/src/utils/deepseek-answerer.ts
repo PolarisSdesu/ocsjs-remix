@@ -1,3 +1,4 @@
+/* eslint-disable no-undef */
 import type { AnswererWrapper, SearchInformation } from '@ocsjs/core';
 
 /**
@@ -281,46 +282,6 @@ async function sendBatchTaskAndWait(
 	});
 }
 
-/** 把题型映射为中文说明，写入提示词 */
-function typeLabel(type: string | undefined): string {
-	switch (type) {
-		case 'single':
-			return '单选题';
-		case 'multiple':
-			return '多选题';
-		case 'judgement':
-			return '判断题';
-		case 'completion':
-			return '填空题（可能有多个空）';
-		default:
-			return '题目';
-	}
-}
-
-/** 构造批量题目的提示词：要求只输出 JSON 结果数组 */
-function buildBatchPrompt(questions: DeepSeekQuestion[]): string {
-	const lines: string[] = [
-		`你是在线答题助手。下面是 ${questions.length} 道题目，请逐题直接给出答案。`,
-		'只返回 JSON，不要输出任何其他文字或解释，格式：{"results": [{"id": <题目id>, "answers": ["答案1", "答案2"]}]}',
-		'- results 必须包含每一道题，id 原样回传题目给出的 id；',
-		'- 单选题：answers 只有一个元素，内容为正确选项的完整原文；',
-		'- 多选题：answers 为所有正确选项的完整原文，按选项顺序排列；',
-		'- 判断题：answers 为 ["正确"] 或 ["错误"]；',
-		'- 填空题：answers 按空的顺序给出每个空的答案；',
-		'- 无法确定答案时：answers 为 [""]。'
-	];
-	for (const q of questions) {
-		lines.push('', `【id: ${q.id}】（${typeLabel(q.type)}）`);
-		if (q.title) {
-			lines.push(`题目：${q.title}`);
-		}
-		if (q.options) {
-			lines.push('选项：', q.options);
-		}
-	}
-	return lines.join('\n');
-}
-
 // ======================= 请求合并窗口（Promise pending 池） =======================
 
 /** 请求合并窗口时长：窗口内到达的题目合并成一个 DeepSeek 任务（有在途批次时才等待，无在途立即发送） */
@@ -365,7 +326,7 @@ interface PendingDeepSeekRequest {
 }
 
 /** 等待合并的请求池 */
-let pendingRequests: PendingDeepSeekRequest[] = [];
+const pendingRequests: PendingDeepSeekRequest[] = [];
 /** 合并窗口定时器（非 null 表示窗口开启中） */
 let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
 /** 当前在途批次数量（已发出、尚未收到回复） */
@@ -511,13 +472,13 @@ async function flushPendingRequests(): Promise<void> {
 			if (batchModeEnabled && pendingRequests.length < batchMaxQuestions()) {
 				// 批量模式且剩余题目未满一批：短暂开窗等待下一波搜题线程入池
 				// （上一批 resolve 后，等待中的 worker 线程会在数百毫秒内取出新题并 enqueue）
-				coalesceTimer = setTimeout(() => void flushPendingRequests(), 1000);
+				coalesceTimer = setTimeout(() => flushPendingRequests(), 1000);
 			} else {
-				void flushPendingRequests();
+				flushPendingRequests();
 			}
 		} else if (pendingRequests.length > 0 && coalesceTimer === null) {
 			// 并发已满：仍需开启窗口，等待某批次完成后的 finally 接续（enqueue 也会视情况开窗）
-			coalesceTimer = setTimeout(() => void flushPendingRequests(), coalesceWindowMs());
+			coalesceTimer = setTimeout(() => flushPendingRequests(), coalesceWindowMs());
 		}
 	}
 }
@@ -534,15 +495,15 @@ function enqueueDeepSeekRequest(req: PendingDeepSeekRequest): void {
 		if (batchModeEnabled) {
 			// 批量模式：首个请求不能立即发送（否则第一题必然单独成批），
 			// 先开窗等待并发搜题线程把整卷题目送入池中
-			coalesceTimer = setTimeout(() => void flushPendingRequests(), coalesceWindowMs());
+			coalesceTimer = setTimeout(() => flushPendingRequests(), coalesceWindowMs());
 			return;
 		}
-		void flushPendingRequests();
+		flushPendingRequests();
 		return;
 	}
 	// 有在途批次：等待合并窗口聚拢更多题目，减少对话往返次数
 	if (coalesceTimer === null) {
-		coalesceTimer = setTimeout(() => void flushPendingRequests(), coalesceWindowMs());
+		coalesceTimer = setTimeout(() => flushPendingRequests(), coalesceWindowMs());
 	}
 	// 池满一组且有并发余量：立即 flush（清掉窗口定时器，由 flush 负责后续接续）
 	if (
@@ -552,7 +513,7 @@ function enqueueDeepSeekRequest(req: PendingDeepSeekRequest): void {
 	) {
 		clearTimeout(coalesceTimer);
 		coalesceTimer = null;
-		void flushPendingRequests();
+		flushPendingRequests();
 	}
 }
 

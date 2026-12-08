@@ -1480,7 +1480,9 @@ export const CommonProject = Project.create({
 
 				const scheduleFlush = () => {
 					if (flushTimer === undefined) {
-						flushTimer = setTimeout(() => void flushResults(), 750);
+						flushTimer = setTimeout(() => {
+							flushResults();
+						}, 750);
 					}
 				};
 
@@ -1506,7 +1508,7 @@ export const CommonProject = Project.create({
 				// 注册过程内部会读取 tab 存储，非 GM 环境（如构建冒烟）无 GM_getTab，
 				// 吞掉其 rejection 避免未处理异常拖垮宿主
 				try {
-					void Promise.resolve(
+					Promise.resolve(
 						$store.addTabChangeListener(TAB_WORK_RESULTS_KEY, () => {
 							resultsCache = undefined;
 						})
@@ -1521,7 +1523,7 @@ export const CommonProject = Project.create({
 				window.addEventListener('beforeunload', () => {
 					if (flushTimer !== undefined) {
 						cancelFlush();
-						void flushResults();
+						flushResults();
 					}
 				});
 

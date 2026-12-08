@@ -1,3 +1,4 @@
+/* eslint-disable no-undef */
 /**
  * DeepSeek AI 网页答题 —— 应答端（桥接另一半）
  *
@@ -64,7 +65,7 @@ interface BridgeQuestionResult {
 }
 
 /** 回传结果（单题与批量字段并存） */
-interface BridgeResult {
+export interface BridgeResult {
 	id: string;
 	ok: boolean;
 	answers?: string[];

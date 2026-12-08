@@ -133,9 +133,7 @@ export class OCSWorker<E extends RawElements = RawElements> extends CommonEventE
 			this.rootObserver = observer;
 			observer.observe(document, { childList: true, subtree: true });
 			// MO 只在变化时触发：启动时立即检测一次，覆盖启动时 root 就已缺失的场景
-			if (!checkAlive()) {
-				return;
-			}
+			checkAlive();
 		} else {
 			this.rootObserverTimer = setInterval(() => checkAlive(), interval);
 		}
