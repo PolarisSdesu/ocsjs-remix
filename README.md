@@ -4,9 +4,9 @@
 <img src="docs/logo.png" width=124 height=124  >
 </div>
 
-# OCS 网课助手
+# OCS Remix 网课助手（超星版）
 
-> OCS (Online Course Script) 网课刷课脚本，帮助大学生解决网课难题
+> ocsjs-remix：基于上游 [ocsjs](https://github.com/ocsjs/ocsjs) 裁剪的精简版，仅保留超星（学习通）平台逻辑，并接入 DeepSeek AI 网页答题
 
 ![GitHub Repo stars](https://img.shields.io/github/stars/ocsjs/ocsjs)
 ![npm](https://img.shields.io/npm/v/ocsjs?color=red)

@@ -1,7 +1,7 @@
 {
-	"name": "ocsjs",
+	"name": "ocsjs-remix",
 	"version": "5.8.0",
-	"description": "ocs - online course script 在线网络课程辅助工具",
+	"description": "ocsjs-remix - 基于上游 ocsjs 裁剪的精简版，仅保留超星(学习通)平台",
 	"types": "./lib/src/core/index.d.ts",
 	"main": "./lib/src/core/index.js",
 	"files": [
