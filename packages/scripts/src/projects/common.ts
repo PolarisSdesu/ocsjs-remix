@@ -264,7 +264,7 @@ export const CommonProject = Project.create({
 				deepseekAnswererEnabled: {
 					label: 'DeepSeek AI 网页答题',
 					separator: '自动答题',
-					defaultValue: false,
+					defaultValue: true,
 					attrs: { type: 'checkbox' }
 				},
 				/**
@@ -273,7 +273,7 @@ export const CommonProject = Project.create({
 				 */
 				deepseekBatchMode: {
 					label: 'DeepSeek 整卷批量模式',
-					defaultValue: false,
+					defaultValue: true,
 					attrs: { type: 'checkbox' }
 				},
 				/**
