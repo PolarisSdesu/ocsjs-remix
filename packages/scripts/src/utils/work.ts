@@ -225,7 +225,7 @@ export function commonWork(options: {
 			answerWrapperEmptyWarning(0);
 		} else {
 			notifyDeepSeekBridgeIfMissing(workOptions.answererWrappers);
-			const delay = options.start_delay_seconds ?? 5;
+			const delay = options.start_delay_seconds ?? 1;
 			$message.info(`将在 ${delay} 秒后自动答题`);
 			setTimeout(() => {
 				// 与 workPreCheckMessage 的 onrun 语义一致：已通过其他方式开始时跳过
@@ -758,7 +758,7 @@ function workPreCheckMessage(
 		return answerWrapperEmptyWarning(0);
 	} else {
 		notifyDeepSeekBridgeIfMissing(opts.answererWrappers);
-		options.start_delay_seconds = options.start_delay_seconds ?? 5;
+		options.start_delay_seconds = options.start_delay_seconds ?? 1;
 		return $message.info({
 			duration: options.start_delay_seconds,
 			content: h('span', [

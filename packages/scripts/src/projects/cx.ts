@@ -2035,14 +2035,15 @@ export async function study(opts: typeof CXProject.scripts.study.cfg) {
 				$console.error('未知错误', e);
 			}
 
-			await $.sleep(1000);
+			// 任务点之间的间隔只需让页面完成基本渲染，原 1 秒偏保守
+			await $.sleep(300);
 			await runJobs();
 		}
 		// 每次 search 一次，就减少一次文件数量
 		// 如果不加这个判断，三个任务中，中间的任务不是任务点，则会导致下面的任务全部不执行。
 		else if (attachmentCount > 0) {
 			attachmentCount--;
-			await $.sleep(1000);
+			await $.sleep(300);
 			await runJobs();
 		}
 		// 或者正在搜索：空闲期不再每秒全量扫描 iframe，改为 MutationObserver/iframe load 事件唤醒，5s 轮询兜底
@@ -2124,7 +2125,8 @@ export async function study(opts: typeof CXProject.scripts.study.cfg) {
 	const msg = '页面任务点已完成，即将跳转。' + `(${CXProject.scripts.study.cfg.mode})`;
 	$message.success({ content: msg });
 	$console.info(msg);
-	await $.sleep(3000);
+	// 跳转前仅保留短暂缓冲（提示可见 + 页面收尾），原 3 秒纯属等待
+	await $.sleep(1000);
 
 	// 智能模式，并且当前已经完成全部小节，则自动跳章节
 	if (
@@ -2897,17 +2899,19 @@ const JobRunner = {
 			type: upload,
 			results,
 			async callback(finishedRate, uploadable) {
-				const msg = `完成率 ${finishedRate.toFixed(2)}% :  ${uploadable ? '3秒后将自动提交' : '3秒后将自动保存'} `;
+				const msg = `完成率 ${finishedRate.toFixed(2)}% :  ${uploadable ? '1秒后将自动提交' : '1秒后将自动保存'} `;
 				$console.info(msg);
-				$message.success({ content: msg, duration: 3 });
+				$message.success({ content: msg, duration: 1 });
 
-				await $.sleep(3000);
+				// 提交/保存前的确认提示，原 3 秒偏长
+				await $.sleep(1000);
 
 				if (uploadable) {
 					// @ts-ignore 提交
 					frameWindow.btnBlueSubmit();
 
-					await $.sleep(3000);
+					// 等待提交弹窗出现后点击确定，原 3 秒偏长（弹窗同步渲染）
+					await $.sleep(1000);
 					/** 确定按钮 */
 					// @ts-ignore 确定
 					frameWindow.submitCheckTimes();
