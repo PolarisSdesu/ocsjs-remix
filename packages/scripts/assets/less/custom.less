@@ -323,6 +323,7 @@ container-element {
 	box-shadow: var(--ocs-shadow-lg);
 	letter-spacing: 0;
 	overflow: visible;
+	min-width: 360px;
 
 	::-webkit-scrollbar {
 		width: 6px;
@@ -343,14 +344,24 @@ container-element {
 	}
 }
 
+container-element.minimize {
+	min-width: unset;
+}
+
 container-element.minimize header-element {
-	border-radius: 14px;
+	border-radius: 13px;
 	padding-bottom: 0;
 	box-shadow: none;
+	overflow: hidden;
 
 	.header-menu-bar {
+		border-bottom: 1px solid var(--ocs-line);
+		border-radius: 13px 13px 0 0;
+	}
+
+	.extra-menu-bar {
 		border-bottom: none;
-		border-radius: 14px;
+		border-radius: 0 0 13px 13px;
 	}
 }
 
@@ -709,8 +720,11 @@ script-panel-element {
 
 		ul,
 		ol {
-			padding-left: 18px;
-			line-height: 22px;
+			padding-left: 16px;
+			line-height: 20px;
+			display: flex;
+			flex-direction: column;
+			gap: 4px;
 		}
 	}
 }
@@ -1093,9 +1107,10 @@ modal-element {
 	display: flex;
 	flex-direction: column;
 	gap: 10px;
-	max-width: 360px;
+	width: 100%;
 
 	.ocs-guide-card {
+		width: 100%;
 		background-color: var(--ocs-surface);
 		border: 1px solid var(--ocs-line);
 		border-radius: 10px;
@@ -1120,6 +1135,7 @@ modal-element {
 		list-style: none;
 		padding: 0;
 		margin: 0;
+		max-width: 360px;
 		display: flex;
 		flex-direction: column;
 		gap: 6px;

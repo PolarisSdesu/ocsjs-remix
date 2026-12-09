@@ -1555,6 +1555,7 @@ container-element {
   box-shadow: var(--ocs-shadow-lg);
   letter-spacing: 0;
   overflow: visible;
+  min-width: 360px;
 }
 container-element ::-webkit-scrollbar {
   width: 6px;
@@ -1570,14 +1571,22 @@ container-element ::-webkit-scrollbar-thumb:hover {
 container-element ::-webkit-scrollbar-track {
   background-color: transparent;
 }
+container-element.minimize {
+  min-width: unset;
+}
 container-element.minimize header-element {
-  border-radius: 14px;
+  border-radius: 13px;
   padding-bottom: 0;
   box-shadow: none;
+  overflow: hidden;
 }
 container-element.minimize header-element .header-menu-bar {
+  border-bottom: 1px solid var(--ocs-line);
+  border-radius: 13px 13px 0 0;
+}
+container-element.minimize header-element .extra-menu-bar {
   border-bottom: none;
-  border-radius: 14px;
+  border-radius: 0 0 13px 13px;
 }
 /** ===== 标题栏与导航 ===== */
 header-element {
@@ -1901,8 +1910,11 @@ script-panel-element .script-panel-body {
 }
 .notes .notes-body ul,
 .notes .notes-body ol {
-  padding-left: 18px;
-  line-height: 22px;
+  padding-left: 16px;
+  line-height: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 /** ===== 悬浮提示（Tip / Tooltip）：极简黑白悬浮卡片 + 衔接箭头 ===== */
 .tooltip-container {
@@ -2350,9 +2362,10 @@ modal-element .modal-confirm-button:disabled {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-width: 360px;
+  width: 100%;
 }
 .ocs-guide .ocs-guide-card {
+  width: 100%;
   background-color: var(--ocs-surface);
   border: 1px solid var(--ocs-line);
   border-radius: 10px;
@@ -2374,6 +2387,7 @@ modal-element .modal-confirm-button:disabled {
   list-style: none;
   padding: 0;
   margin: 0;
+  max-width: 360px;
   display: flex;
   flex-direction: column;
   gap: 6px;
