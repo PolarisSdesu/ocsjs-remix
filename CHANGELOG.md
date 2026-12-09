@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.0 (2026-12-09)
+
+### 新功能
+
+* **首个 Remix 版本**：基于上游 ocsjs 5.8.0 裁剪，仅保留超星（学习通）平台
+* 接入 DeepSeek AI 网页答题桥接（`deepseek://` 答题器），与 chat.deepseek.com 应答端配合
+* 用户脚本主版本同时匹配超星与 chat.deepseek.com，并提供全域名通用版（`ocs.common.user.js`）
+
+### 优化改进
+
+* 重构字体解密为 DOM MutationObserver 驱动，避免轮询开销
+* 题库缓存与日志改为 tab 域防抖存储，减少 GM 全量序列化压力
+* 检查、跳转、提交等待统一压缩至 1 秒
+
 ## [5.8.0](https://github.com/ocsjs/ocsjs/compare/5.7.1...5.8.0) (2026-12-02)
 
 
