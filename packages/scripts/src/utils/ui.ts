@@ -3,6 +3,7 @@ import { h, $ui, $gm, $message, ConfigElement } from 'easy-us';
 import { request, $ } from '@ocsjs/core';
 import type { AnswererWrapper } from '@ocsjs/core';
 import { isDeepSeekAnswererWrapper, probeDeepSeekBridge } from './deepseek-answerer';
+import { createIcon } from './icons';
 import { $modalq } from './modal-queue';
 
 /**
@@ -261,7 +262,7 @@ export function createAnswererWrapperList(aw: AnswererWrapper[], handlers: Answe
 				target: '_blank',
 				title: hasHomepage ? '前往题库首页' : '此题库未配置首页'
 			},
-			'🏠'
+			[createIcon('home', 14)]
 		);
 		homeLink.onclick = (e) => e.stopPropagation();
 
@@ -354,8 +355,8 @@ export function createStatusBox(): { el: HTMLElement; setStatus: (text: string, 
 
 /** Hero 头部配置 */
 export interface HeroOptions {
-	/** 图标（emoji 文本） */
-	icon: string;
+	/** 图标（SVG 元素或文本） */
+	icon: HTMLElement | string;
 	/** 主标题 */
 	title: string;
 	/** 副标题说明 */
@@ -369,7 +370,7 @@ export interface HeroOptions {
  */
 export function createHero(opts: HeroOptions): HTMLElement {
 	return h('div', { className: 'aw-connect-hero' }, [
-		h('div', { className: 'aw-connect-hero-icon' }, opts.icon),
+		h('div', { className: 'aw-connect-hero-icon' }, [opts.icon]),
 		h('div', { className: 'aw-connect-hero-title' }, opts.title),
 		h('div', { className: 'aw-connect-hero-subtitle' }, opts.subtitle),
 		...(opts.extra ? [h('div', { className: 'aw-connect-hero-extra' }, [opts.extra])] : [])
@@ -476,7 +477,7 @@ export function showPopupBlockedGuide(options: PopupBlockedGuideOptions): Promis
 		const {
 			siteName = resolveSiteName(),
 			guideImage = 'https://cdn.ocsjs.com/public/images/cx_jfk_dialog_enable_guide.gif',
-			title = '⚠️ 弹窗被拦截',
+			title = '弹窗被拦截',
 			confirmText = '重新打开',
 			cancelText = '取消'
 		} = options;

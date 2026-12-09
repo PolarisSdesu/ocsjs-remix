@@ -51,7 +51,7 @@ if (
 		return;
 	}
 
-	const { start, definedProjects, CommonProject, RenderScript, collapseNotesByDefault } = OCS;
+	const { start, definedProjects, CommonProject, RenderScript, logoSvg, collapseNotesByDefault } = OCS;
 	const projects = definedProjects();
 	collapseNotesByDefault();
 
@@ -63,7 +63,7 @@ if (
 			renderScript: RenderScript,
 			styles: [STYLE],
 			defaultPanelName: CommonProject.scripts.guide.namespace,
-			title: 'ocsjs-remix'
+			title: `${logoSvg}<span>ocsjs-remix</span>`
 		}
 	});
 })();

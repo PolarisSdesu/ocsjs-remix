@@ -29,7 +29,8 @@ if (
 	return;
 }
 
-const { start, definedProjects, CommonProject, RenderScript, startDeepSeekBridge, collapseNotesByDefault } = OCS;
+const { start, definedProjects, CommonProject, RenderScript, logoSvg, startDeepSeekBridge, collapseNotesByDefault } =
+	OCS;
 
 // 预设题库配置设备授权流渠道（OAuth 2.0 Device Authorization Grant，配置经 GM 加密通道同步，全程不在当前页面暴露）
 // 本地调试：issuer 指向本地题库服务；联调上线前需改回 https://tk.enncy.cn 并同步到 entry.js / entry.common.js
@@ -59,7 +60,7 @@ const { start, definedProjects, CommonProject, RenderScript, startDeepSeekBridge
 			renderScript: RenderScript,
 			styles: [GM_getResourceText('STYLE')],
 			defaultPanelName: CommonProject.scripts.guide.namespace,
-			title: 'ocsjs-remix DEV'
+			title: `${logoSvg}<span>ocsjs-remix DEV</span>`
 		}
 	});
 })();

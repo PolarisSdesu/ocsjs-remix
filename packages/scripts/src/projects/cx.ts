@@ -40,9 +40,9 @@ import { waitForElement, waitForMedia } from '../utils/study';
 const CX_SECRET_REF_TABLE_URL = 'https://cdn.ocsjs.com/resources/font/font_ref_cx.bin';
 
 const HIGHT_PLAYBACK_RATE_WARNS = [
-	'⚠️高倍速、夜间、白天大量运行 等情况\n可能导致学习记录清空/回退',
-	'⚠️超星后台可以看到学习时长，请谨慎设置',
-	'⚠️如已清空/回退，请降低倍速至1倍'
+	'高倍速、夜间、白天大量运行 等情况\n可能导致学习记录清空/回退',
+	'超星后台可以看到学习时长，请谨慎设置',
+	'如已清空/回退，请降低倍速至1倍'
 ];
 
 // @ts-ignore
@@ -170,7 +170,7 @@ export const CXProject = Project.create({
 			}
 		}),
 		guide: new Script({
-			name: '💡 使用提示',
+			name: '使用提示',
 			matches: [
 				['首页', 'https://www.chaoxing.com'],
 				['旧版个人首页', 'chaoxing.com/space/index'],
@@ -205,11 +205,11 @@ export const CXProject = Project.create({
 					};
 					panel.body.replaceChildren(
 						h('hr'),
-						$ui.button('👉 前往学习设置', {}, (btn) => {
+						$ui.button('前往学习设置', {}, (btn) => {
 							btn.style.marginRight = '12px';
 							btn.onclick = () => gotoPanel('study');
 						}),
-						$ui.button('👉 前往作业设置', {}, (btn) => {
+						$ui.button('前往作业设置', {}, (btn) => {
 							btn.onclick = () => gotoPanel('work');
 						})
 					);
@@ -217,7 +217,7 @@ export const CXProject = Project.create({
 			}
 		}),
 		study: new Script({
-			name: '🖥️ 课程学习',
+			name: '课程学习',
 			namespace: 'cx.new.study',
 			matches: [
 				['任务点页面', '/knowledge/cards'],
@@ -230,7 +230,7 @@ export const CXProject = Project.create({
 						['任务点不是顺序执行，如果某一个任务没有动', '请查看是否有其他任务正在学习，耐心等待即可。'],
 						'闯关模式请注意题库如果没完成，需要自己完成才能解锁章节。',
 						'请勿凌晨刷课，部分学校课程可能会清空进度。',
-						['⚠️目前超星倍速风控严重，如果高倍速', '被平台清空进度，请调到1-2倍速学习！']
+						['目前超星倍速风控严重，如果高倍速', '被平台清空进度，请调到1-2倍速学习！']
 					]).outerHTML
 				},
 				playbackRate: { ...playbackRate, attrs: { title: HIGHT_PLAYBACK_RATE_WARNS.join('\n') } },
@@ -386,7 +386,7 @@ export const CXProject = Project.create({
 					this.onConfigChange('playbackRate', (playbackRate) => {
 						if (playbackRate > 1) {
 							$modal.alert({
-								title: '⚠️高倍速警告 （倍速 > 1）',
+								title: '高倍速警告（倍速 > 1）',
 								content: $ui.notes(HIGHT_PLAYBACK_RATE_WARNS),
 								maskCloseable: false,
 								confirmButtonText: '我已知晓风险'
@@ -470,7 +470,7 @@ export const CXProject = Project.create({
 			}
 		}),
 		work: new Script({
-			name: '✍️ 作业考试脚本',
+			name: '作业考试脚本',
 			matches: [
 				['作业页面', '/mooc2/work/dowork'],
 				['考试整卷预览页面', '/mooc2/exam/preview'],
@@ -494,7 +494,7 @@ export const CXProject = Project.create({
 			}
 		}),
 		mobilelearn: new Script({
-			name: '✍️ 任务列表',
+			name: '任务列表',
 			matches: [
 				['任务列表首页', '/page/active/stuActiveList'],
 				// 随堂练习域名一般为 mobilelearn.chaoxing.com
@@ -521,7 +521,7 @@ export const CXProject = Project.create({
 			}
 		}),
 		autoRead: new Script({
-			name: '🖥️ 自动阅读',
+			name: '自动阅读',
 			matches: [
 				['阅读页面', '/ztnodedetailcontroller/visitnodedetail'],
 				['课程目录', /chaoxing.com\/course\/\d+\.html/],
@@ -843,7 +843,7 @@ export const CXProject = Project.create({
 		}),
 		// 积分课
 		jfk: new Script({
-			name: '🖥️ 积分课自动学习',
+			name: '积分课自动学习',
 			matches: [
 				['积分课页面', '/plaza/?'],
 				['积分课列表界面', '/plaza/knowledge-all'],
@@ -924,7 +924,7 @@ export const CXProject = Project.create({
 												? [
 														h('div', {
 															style: { color: '#e6a23c', margin: '4px 0px' },
-															innerText: '⚠️ 学习窗口被浏览器拦截'
+															innerText: '学习窗口被浏览器拦截'
 														})
 												  ]
 												: []),
@@ -944,7 +944,7 @@ export const CXProject = Project.create({
 															color: '#409eff',
 															fontSize: '12px'
 														},
-														innerText: '⏳ 3S 后即将开始自动学习，无需手动操作'
+														innerText: '3S 后即将开始自动学习，无需手动操作'
 												  })
 												: h('div', {
 														style: {
@@ -1199,7 +1199,7 @@ export const CXProject = Project.create({
 				this.onConfigChange('study_status', (cur) => {
 					if (cur === 'daily_finish') {
 						$msgwc.success({ content: '当日学习积分已满，请改日再进行学习。', duration: 0 });
-						$modal.alert({ content: '✅ 当日学习积分已满，请改日再进行学习。', maskCloseable: false });
+						$modal.alert({ content: '当日学习积分已满，请改日再进行学习。', maskCloseable: false });
 						this.cfg.study_status = 'pending';
 					} else if (cur === 'finish') {
 						$msgwc.success('积分课已完成：' + this.methods.getCurrentCourseName());
@@ -2075,11 +2075,11 @@ export async function study(opts: typeof CXProject.scripts.study.cfg) {
 	if (CXAnalyses.isInFinalTab() && (await CXAnalyses.isStuckInBreakingMode())) {
 		return $modal.confirm({
 			content: $ui.notes([
-				'⚠️检测到当前课程为闯关模式（有小旗帜图标）, 但是已经重复进入多次，应该是章节测试没有完成，或者其他情况导致。',
+				'检测到当前课程为闯关模式（有小旗帜图标），但是已经重复进入多次，应该是章节测试没有完成，或者其他情况导致。',
 				'解决方法：',
-				'1.👉 手动完成章节测试，然后手动点击下一章',
-				'2.🌐 题库方面： 尽量开启带有AI搜题功能的题库',
-				'3.⚙️ 设置推荐：',
+				'1. 手动完成章节测试，然后手动点击下一章',
+				'2. 题库方面：尽量开启带有 AI 搜题功能的题库',
+				'3. 设置推荐：',
 				$ui.notes([' 全局设置-提交率：强制提交', ' 全局设置-随机答题：开启', ' 全局设置-随机填空：开启'])
 			]),
 			maskCloseable: true,

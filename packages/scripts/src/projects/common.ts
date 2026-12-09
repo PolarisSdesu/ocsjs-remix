@@ -57,6 +57,7 @@ import {
 	loadingSpinSvg,
 	createConfigResetBtn
 } from '../utils/ui';
+import { createIcon, createIconButton } from '../utils/icons';
 
 const TAB_WORK_RESULTS_KEY = 'common.work-results.results';
 
@@ -217,16 +218,15 @@ export const CommonProject = Project.create({
 	domains: [],
 	scripts: {
 		guide: new Script({
-			name: '🏠 使用教程',
+			name: '使用教程',
 			matches: [['所有页面', /.*/]],
 			namespace: 'common.guide',
 			configs: {
 				notes: {
 					defaultValue: $ui.notes([
-						'打开任意网课平台，进入视频、作业页面等待脚本运行，',
-						'⚠️ 禁止与其他脚本一起使用（不兼容），也不能开多个相同脚本',
-						'⚠️ 禁止最小化浏览器、切屏，否则可能导致脚本无法运行！',
-						'有疑问请访问下方交流群，进群后带截图进行反馈。'
+						'打开超星学习通课程、视频或作业页面，等待脚本自动运行',
+						'请勿与其他网课脚本同时开启，也不要重复安装多个相同脚本',
+						'运行期间请保持页面在前台，避免最小化浏览器或切屏'
 					]).outerHTML
 				}
 			},
@@ -236,15 +236,15 @@ export const CommonProject = Project.create({
 			}
 		}),
 		settings: new Script({
-			name: '⚙️ 全局设置',
+			name: '全局设置',
 			matches: [['所有页面', /.*/]],
 			namespace: 'common.settings',
 			configs: {
 				notes: {
 					defaultValue: $ui.notes([
-						'✨鼠标移动到按钮或者输入框，可以看到提示！',
-						'想要自动答题必须设置 “题库配置” ',
-						'设置后进入章节测试，作业，考试页面即可自动答题。'
+						'鼠标移动到按钮或输入框上方，可查看对应的使用提示',
+						'自动答题需在下方配置题库，或开启 DeepSeek AI 网页答题',
+						'配置完成后进入章节测试、作业或考试页面即可自动作答'
 					]).outerHTML
 				},
 				OCS_TYPE: {
@@ -379,7 +379,7 @@ export const CommonProject = Project.create({
 								// 一键获取流程（showSuccessModal=false）不弹提示，由弹窗内成功状态承接
 								if (JSON.stringify(CommonProject.scripts.settings.cfg.answererWrappers) === JSON.stringify(awsResult)) {
 									if (showSuccessModal) {
-										$modal.alert({ content: h('div', ['✅️已应用题库配置，但您新配置的题库似乎没有变化~']) });
+										$modal.alert({ content: h('div', ['已应用题库配置，当前配置与之前一致，无变化。']) });
 									}
 									return true;
 								}
@@ -414,7 +414,7 @@ export const CommonProject = Project.create({
 									$modal.confirm({
 										width: 600,
 										content: h('div', [
-											h('div', ['🎉 配置成功，', h('b', ' 刷新界面 '), '或者', h('b', ' 重新答题 '), '即可生效。']),
+											h('div', ['配置成功，', h('b', ' 刷新界面 '), '或者', h('b', ' 重新答题 '), '即可生效。']),
 											createAnswererWrapperSection(awsResult, '解析到的题库如下所示：', answererListHandlers, false)
 										]),
 										onConfirm: () => {
@@ -454,7 +454,7 @@ export const CommonProject = Project.create({
 										$modal.alert({
 											width: 600,
 											maskCloseable: false,
-											title: '⚠️警告',
+											title: '警告',
 											content: h('div', [
 												h('div', [
 													'配置成功，但检测到以下 域名/ip 不在脚本的白名单中，请安装 : ',
@@ -498,7 +498,7 @@ export const CommonProject = Project.create({
 							/** 一键获取 Hero 头部（简洁浅色底 + 居中大标题 + 题库源信息），仅配置了获取渠道时创建 */
 							const connectHero = hasOfficialChannel
 								? createHero({
-										icon: '🚀',
+										icon: createIcon('rocket', 22),
 										title: '一键获取题库配置',
 										subtitle: '打开题库网站核对验证码即可，配置经加密通道自动同步，不在当前页面暴露',
 										extra: h('span', [
@@ -589,15 +589,15 @@ export const CommonProject = Project.create({
 									deviceCodeText.textContent = currentDevice.user_code;
 									devicePanel.style.display = '';
 									startDeviceCountdown(currentDevice.expires_in);
-									setConnectStatus('⏳ 请点击「打开题库授权页」，在题库站核对验证码并完成授权…', 'info');
+									setConnectStatus('请点击「打开题库授权页」，在题库站核对验证码并完成授权…', 'info');
 
 									const tokens = await pollDeviceToken(currentDevice, {
-										onPending: (sec) => setConnectStatus(`⏳ 等待授权中（每 ${sec} 秒自动检测）…`, 'info'),
+										onPending: (sec) => setConnectStatus(`等待授权中（每 ${sec} 秒自动检测）…`, 'info'),
 										// 配置弹窗被关闭时取消轮询
 										isCancelled: () => !modal?.isConnected
 									});
 
-									setConnectStatus('✔ 授权成功，正在获取题库配置…', 'info');
+									setConnectStatus('授权成功，正在获取题库配置…', 'info');
 									const aws = await fetchDeviceFlowAnswererConfig(tokens.access_token);
 
 									// 安全约束（方案文档 §4.4）：OAuth 渠道配置必须使用 GM_xmlhttpRequest 安全请求通道，
@@ -605,7 +605,7 @@ export const CommonProject = Project.create({
 									const insecure = findInsecureDeviceFlowConfigs(aws);
 									if (insecure.length) {
 										setConnectStatus(
-											`⚠️ 题库站下发的配置不符合安全规范（${insecure.join(
+											`题库站下发的配置不符合安全规范（${insecure.join(
 												'、'
 											)} 未使用安全请求通道），已拒绝保存，请联系题库站修复。`,
 											'error'
@@ -619,13 +619,13 @@ export const CommonProject = Project.create({
 									const saved = await applyAws(aws, false);
 									if (saved) {
 										devicePanel.style.display = 'none';
-										setConnectStatus('✅ 题库配置已保存，重新答题或刷新界面 即可生效。', 'success');
+										setConnectStatus('题库配置已保存，重新答题或刷新界面即可生效。', 'success');
 									} else {
 										// 保存被拦截（空配置/无变化/超上限），上方 alert 已说明原因
-										setConnectStatus('⚠️ 配置未保存，请根据提示处理后重试。', 'error');
+										setConnectStatus('配置未保存，请根据提示处理后重试。', 'error');
 									}
 								} catch (e: any) {
-									setConnectStatus('⚠️ ' + (e?.message ?? '获取题库配置失败'), 'error');
+									setConnectStatus(e?.message ?? '获取题库配置失败', 'error');
 								} finally {
 									stopDeviceCountdown();
 									setMainBtnLoading(false);
@@ -655,7 +655,7 @@ export const CommonProject = Project.create({
 									className: 'secondary'
 								},
 								[
-									'⚠️ 如果无法粘贴，请点->：',
+									'如果无法粘贴，请点击：',
 									h('button', '读取剪贴板', (btn) => {
 										btn.classList.add('base-style-button');
 										btn.onclick = () => {
@@ -668,7 +668,7 @@ export const CommonProject = Project.create({
 								]
 							);
 
-							// 教程入口：3D 卡片按钮样式（.aw-method-card* 见 custom.less），点击新窗口打开教程
+							// 教程入口：卡片按钮样式（.aw-method-card* 见 custom.less），点击新窗口打开教程
 							const guideCard = h(
 								'div',
 								{
@@ -678,9 +678,9 @@ export const CommonProject = Project.create({
 									onclick: () => window.open('https://docs.ocsjs.com/docs/work', '_blank')
 								},
 								[
-									h('span', { className: 'aw-method-card-icon' }, '📖'),
+									h('span', { className: 'aw-method-card-icon' }, [createIcon('book', 18)]),
 									h('div', { className: 'aw-method-card-body' }, [
-										h('div', { className: 'aw-method-card-title' }, '👉 查看题库配置填写教程'),
+										h('div', { className: 'aw-method-card-title' }, '查看题库配置填写教程'),
 										h('div', { className: 'aw-method-card-desc' }, [
 											'链接：',
 											h('span', { className: 'aw-method-card-link' }, 'https://docs.ocsjs.com/docs/work')
@@ -697,13 +697,14 @@ export const CommonProject = Project.create({
 									? [
 											[
 												h('div', { style: { marginBottom: '8px' } }, [
-													h('button', '🚀 一键获取题库配置', (btn) => {
-														btn.className = 'aw-connect-btn';
-														btn.title = `${deviceFlowProvider.name}：打开题库网站核对验证码即可，配置经加密通道自动同步，不在当前页面暴露`;
-														btn.onclick = () => {
+													createIconButton('rocket', '一键获取题库配置', {
+														variant: 'primary',
+														className: 'aw-connect-btn',
+														title: `${deviceFlowProvider.name}：打开题库网站核对验证码即可，配置经加密通道自动同步，不在当前页面暴露`,
+														onClick: () => {
 															modal?.remove();
 															openAnswererModal('official');
-														};
+														}
 													})
 												])
 											]
@@ -715,10 +716,10 @@ export const CommonProject = Project.create({
 												h(
 													'div',
 													{ className: 'secondary' },
-													'⚠️ 如果想添加多个不同的题库配置，请在每个配置之间使用三个井号隔开: ###。'
+													'如果想添加多个不同的题库配置，请在每个配置之间使用三个井号隔开: ###。'
 												)
 											],
-											[h('div', { className: 'secondary' }, '⚠️ 配置第三方题库出现网页弹窗的，点击永久允许连接。')]
+											[h('div', { className: 'secondary' }, '配置第三方题库出现网页弹窗时，点击永久允许连接。')]
 									  ]
 									: [])
 							]);
@@ -1137,7 +1138,7 @@ export const CommonProject = Project.create({
 					label: '答案分隔符',
 					attrs: {
 						title:
-							'⚠️非开发人员禁止乱改，除非您很清楚自己的行为，否则可能出现答案显示错乱的情况\n- 分隔答案的符号，例如：答案1#答案2#答案3，分隔符为 #\n- 每个分隔符请使用英文逗号(,)进行隔开'
+							'非开发人员禁止乱改，除非您很清楚自己的行为，否则可能出现答案显示错乱的情况\n- 分隔答案的符号，例如：答案1#答案2#答案3，分隔符为 #\n- 每个分隔符请使用英文逗号(,)进行隔开'
 					},
 					defaultValue: ['===', '#', '---', '###', '|', ';', '；'].join(','),
 					onload(el) {
@@ -1204,11 +1205,12 @@ export const CommonProject = Project.create({
 					tag: 'select',
 					defaultValue: 'only-notify' as 'only-notify' | 'notify-and-voice' | 'all' | 'no-notify',
 					suffixSlot: function () {
-						const btn = h('button', { className: 'base-style-button-secondary' }, '📢测试');
-						btn.onclick = () => {
-							this.methods.notificationBySetting('这是一条测试通知');
-						};
-						return btn;
+						return createIconButton('bell', '测试', {
+							size: 13,
+							onClick: () => {
+								this.methods.notificationBySetting('这是一条测试通知');
+							}
+						});
 					},
 					options: [
 						['only-notify', '只显示右下角通知'],
@@ -1222,11 +1224,12 @@ export const CommonProject = Project.create({
 					defaultValue: true,
 					attrs: { type: 'checkbox' },
 					suffixSlot: function () {
-						const btn = h('button', { className: 'base-style-button-secondary' }, '⚙️管理');
-						btn.onclick = () => {
-							BackgroundProject.scripts.data.methods.showQuestionCaches();
-						};
-						return btn;
+						return createIconButton('sliders', '管理', {
+							size: 13,
+							onClick: () => {
+								BackgroundProject.scripts.data.methods.showQuestionCaches();
+							}
+						});
 					}
 				}
 			},
@@ -1427,7 +1430,7 @@ export const CommonProject = Project.create({
 		}).withEvents<{ 'answerer-wrapper-change': (curr: AnswererWrapper[], pre: AnswererWrapper[]) => void }>(),
 
 		workResults: new Script({
-			name: '🔎 搜索结果',
+			name: '搜索结果',
 			matches: [['所有页面', /.*/]],
 			namespace: 'common.work-results',
 			configs: {
@@ -1703,12 +1706,12 @@ export const CommonProject = Project.create({
 									const baseInfos = [
 										`已搜题: ${stats.requested}/${stats.total}`,
 										`已答题: ${stats.resolved}/${stats.total}`,
-										'⚪ 白色序号：等待处理中',
-										'🔵 蓝边序号：已完成搜索',
-										'🔵 蓝色序号：已搜索已答题',
-										'🔴 红色序号：搜索失败或没答案/不匹配等情况',
+										'白底序号：等待处理中',
+										'蓝边序号：已完成搜索',
+										'蓝底序号：已搜索并作答',
+										'红底序号：搜索失败或无匹配答案',
 										'',
-										'👉点击序号，查看搜索结果'
+										'点击序号可查看对应搜索结果'
 									];
 
 									/** 渲染序号 */
@@ -1850,7 +1853,7 @@ export const CommonProject = Project.create({
 			'work-current-result-change': (cur: SimplifyWorkResult) => void;
 		}>(),
 		onlineSearch: new Script({
-			name: '🌐 在线搜题',
+			name: '在线搜题',
 			matches: [['所有页面', /.*/]],
 			namespace: 'common.online-search',
 			configs: {
@@ -2025,121 +2028,48 @@ function insertCopyableStyle() {
 }
 
 const createGuide = () => {
-	const showProjectDetails = (project: Project) => {
-		$modal.simple({
-			title: project.name,
-			width: 800,
-			content: h('div', [
-				h('div', [
-					'运行域名：',
-					...(project.domains || []).map((d) =>
-						h(
-							'a',
-							{ href: d.startsWith('http') ? d : 'https://' + d, target: '_blank', style: { margin: '0px 4px' } },
-							d
-						)
-					)
-				]),
-				h('div', '脚本列表：'),
-				h(
-					'ul',
-					Object.keys(project.scripts)
-						.sort((a, b) => (project.scripts[b].hideInPanel ? -1 : 1))
-						.map((key) => {
-							const script = project.scripts[key];
-							return h(
-								'li',
-								[
-									h('b', script.name),
-									$ui.notes([
-										h('span', ['操作面板：', script.hideInPanel ? '隐藏' : '显示']),
+	const gotoSettings = createIconButton('settings', '全局设置', {
+		variant: 'primary',
+		onClick: () => {
+			BackgroundProject.scripts.render.methods.pin(CommonProject.scripts.settings);
+		}
+	});
 
-										[
-											'运行页面：',
-											h(
-												'ul',
-												script.matches
-													.map((m) => (Array.isArray(m) ? m : (['无描述', m] as [string, string | RegExp])))
-													.map((i) =>
-														h('li', [
-															i[0],
-															'：',
-															i[1] instanceof RegExp ? i[1].toString().replace(/\\/g, '').slice(1, -1) : h('span', i[1])
-														])
-													)
-											)
-										]
-									])
-								],
-								(li) => {
-									li.style.marginBottom = '12px';
-								}
-							);
-						}),
-					(ul) => {
-						ul.style.padding = '12px 24px';
-						ul.style.border = '1px solid #e1e1e1';
-						ul.style.borderRadius = '4px';
-						ul.style.maxHeight = '400px';
-						ul.style.overflow = 'auto';
-						ul.style.paddingLeft = '42px';
-					}
-				)
+	const gotoResults = createIconButton('search', '搜索结果', {
+		onClick: () => {
+			BackgroundProject.scripts.render.methods.pin(CommonProject.scripts.workResults);
+		}
+	});
+
+	const step = (num: number, text: string) =>
+		h('li', [h('span', { className: 'ocs-guide-step-num' }, String(num)), h('span', text)]);
+
+	return h('div', { className: 'ocs-guide' }, [
+		h('div', { className: 'ocs-guide-card' }, [
+			h('div', { className: 'ocs-guide-title' }, [createIcon('book', 15), h('span', '快速开始')]),
+			h('ul', { className: 'ocs-guide-steps' }, [
+				step(1, '进入超星学习通课程视频、章节测试、作业或考试页面，脚本将自动激活对应面板。'),
+				step(2, '在「全局设置」中配置题库，或启用 DeepSeek AI 网页答题。'),
+				step(3, '运行期间请保持网课页面在前台，避免与其他同类脚本同时运行。')
 			])
-		});
-	};
-
-	const gotoHome = h('button', { className: 'base-style-button-secondary' }, '🏡官网教程');
-	gotoHome.onclick = () => window.open('https://docs.ocsjs.com', '_blank');
-
-	const contactUs = h('button', { className: 'base-style-button-secondary' }, '🗨️交流群');
-	contactUs.onclick = () => window.open('https://docs.ocsjs.com/docs/about#交流方式', '_blank');
-
-	const closeGuide = h('button', { className: 'base-style-button-secondary' }, '📄如何关闭脚本？');
-	closeGuide.onclick = () =>
-		window.open('https://docs.ocsjs.com/docs/script#%E5%85%B3%E9%97%AD%E8%84%9A%E6%9C%AC%E6%95%99%E7%A8%8B', '_blank');
-
-	return h('div', { className: 'user-guide' }, [
-		h('div', [
-			h('div', { style: { marginBottom: '4px', fontWeight: 'bold' } }, [
-				'✨兼容的网课平台：',
-				h('span', { className: 'secondary', style: { fontWeight: 'normal' } }, '（未适配的平台将无法运行，请等待适配）')
-			]),
-
-			h(
-				'div',
-				{ style: { display: 'flex', flexWrap: 'wrap', gap: '4px', maxWidth: '400px' } },
-				[CXProject].map((project) => {
-					const btn = h('button', { className: 'base-style-button-secondary' }, [project.name]);
-					btn.onclick = () => {
-						showProjectDetails(project);
-					};
-					return h('span', [btn]);
-				})
-			)
 		]),
-		h('div', { style: { margin: '12px 0px' } }, [
-			h('div', { style: { marginBottom: '8px', fontWeight: 'bold' } }, '🌐快捷访问：'),
-			gotoHome,
-			contactUs,
-			closeGuide
-		])
+		h('div', { className: 'ocs-guide-actions' }, [gotoSettings, gotoResults])
 	]);
 };
 
 /** 按题型区分"答案无法作答"的提示文案 */
 const typeMismatchTexts: Record<string, string> = {
-	single: '⚠️ 给出的答案和选项不匹配，可能是题库答案错误',
-	multiple: '⚠️ 给出的答案和选项不匹配，可能是题库答案错误',
-	judgement: '⚠️ 无法选择，可能是题库答案错误',
-	completion: '⚠️ 给出的答案无法填入，可能是题库答案错误或者格式错误'
+	single: '给出的答案和选项不匹配，可能是题库答案错误',
+	multiple: '给出的答案和选项不匹配，可能是题库答案错误',
+	judgement: '无法选择，可能是题库答案错误',
+	completion: '给出的答案无法填入，可能是题库答案错误或者格式错误'
 };
 
 function createSearchResultAlertElement(result: SimplifyWorkResult) {
 	let info: HTMLElement | null = null;
 	let err = result.error || result.searchInfos.find((i) => i.error)?.error;
 	if (result.requested === false && result.resolved === false) {
-		info = h('div', { className: 'result-info unresolved' }, '等待搜索中... 🔍');
+		info = h('div', { className: 'result-info unresolved' }, [createIcon('search', 14), h('span', '等待搜索中...')]);
 	} else if (err) {
 		let href = '';
 		if (err?.includes('is not valid JSON')) {
@@ -2151,21 +2081,22 @@ function createSearchResultAlertElement(result: SimplifyWorkResult) {
 		}
 		if (href) {
 			info = h('div', { className: 'result-info error' }, [
-				'❌ ' + err,
+				createIcon('xCircle', 14),
+				h('span', err),
 				h('a', { href, target: '_blank', style: { marginLeft: '3px' } }, '解决方法?')
 			]);
 		} else {
-			info = h('div', { className: 'result-info error' }, ['❌ ' + err]);
+			info = h('div', { className: 'result-info error' }, [createIcon('xCircle', 14), h('span', err)]);
 		}
 	} else if (result.searchInfos.length === 0) {
-		info = h('div', { className: 'result-info no-answer' }, '❌ 题库没搜索到答案');
+		info = h('div', { className: 'result-info no-answer' }, [createIcon('xCircle', 14), h('span', '题库没搜索到答案')]);
 	} else {
 		const mismatchText = (result.type && typeMismatchTexts[result.type]) || typeMismatchTexts.single;
 		info = result.finish
 			? null
 			: result.resolved === false
-			? h('div', { className: 'result-info unresolved' }, '等待顺序答题中... ⏱️')
-			: h('div', { className: 'result-info warn' }, mismatchText);
+			? h('div', { className: 'result-info unresolved' }, [createIcon('clock', 14), h('span', '等待顺序答题中...')])
+			: h('div', { className: 'result-info warn' }, [createIcon('alert', 14), h('span', mismatchText)]);
 	}
 
 	return h('div', { className: 'alert-info-wrapper' }, [info ?? h('div')]);

@@ -113,7 +113,7 @@ export async function showNotices(notices: Notice[]): Promise<void> {
 
 	$modalq.alert(
 		{
-			title: '📢 通知',
+			title: '通知',
 			width: 480,
 			// 禁止点击遮罩关闭，必须手动确认已读
 			maskCloseable: false,

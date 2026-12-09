@@ -46,7 +46,7 @@ if (
 		return;
 	}
 
-	const { start, definedProjects, CommonProject, RenderScript, collapseNotesByDefault } = OCS;
+	const { start, definedProjects, CommonProject, RenderScript, logoSvg, collapseNotesByDefault } = OCS;
 	const projects = definedProjects();
 	collapseNotesByDefault();
 	// 运行脚本
@@ -57,7 +57,7 @@ if (
 			renderScript: RenderScript,
 			styles: [STYLE],
 			defaultPanelName: CommonProject.scripts.guide.namespace,
-			title: 'ocsjs-remix 全域名通用版'
+			title: `${logoSvg}<span>ocsjs-remix 全域名通用版</span>`
 		}
 	});
 })();

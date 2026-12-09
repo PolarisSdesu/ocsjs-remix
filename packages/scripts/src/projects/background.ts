@@ -23,6 +23,8 @@ import { RenderScript } from '../render';
 import { SearchInfosElement } from '../elements/search.infos';
 import { $render } from '../utils/render';
 import { $modalq } from '../utils/modal-queue';
+import { createIcon, createIconButton } from '../utils/icons';
+import type { IconName } from '../utils/icons';
 
 const state = {
 	app: {
@@ -276,7 +278,7 @@ export const BackgroundProject = Project.create({
 	domains: [],
 	scripts: {
 		elementRegister: new Script({
-			name: '🔗 元素注册',
+			name: '元素注册',
 			hideInPanel: true,
 			matches: [['所有页面', /.*/]],
 			onstart() {
@@ -285,7 +287,7 @@ export const BackgroundProject = Project.create({
 			}
 		}),
 		console: new Script({
-			name: '📄 日志输出',
+			name: '日志输出',
 			matches: [['所有', /.*/]],
 			namespace: 'render.console',
 			configs: {
@@ -550,7 +552,7 @@ export const BackgroundProject = Project.create({
 			}
 		}),
 		appConfigSync: new Script({
-			name: '🔄️ 软件配置同步',
+			name: '软件配置同步',
 			namespace: 'background.app',
 			matches: [['所有页面', /./]],
 			// 如果是在OCS软件中则不显示此页面
@@ -900,7 +902,7 @@ export const BackgroundProject = Project.create({
 			}
 		}),
 		notice: new Script({
-			name: '📢 通知系统',
+			name: '通知系统',
 			matches: [['所有页面', /.*/]],
 			namespace: 'background.notice',
 			configs: {
@@ -931,7 +933,7 @@ export const BackgroundProject = Project.create({
 			}
 		}),
 		dev: new Script({
-			name: '🛠️ 开发者调试',
+			name: '开发者调试',
 			namespace: 'background.dev',
 			matches: [['所有页面', /./]],
 			onstart() {
@@ -1070,7 +1072,7 @@ export const BackgroundProject = Project.create({
 			}
 		}),
 		requestList: new Script({
-			name: '📄 请求记录',
+			name: '请求记录',
 			matches: [['', /.*/]],
 			priority: 99,
 			configs: {
@@ -1115,23 +1117,17 @@ export const BackgroundProject = Project.create({
 					this.panel?.body.append(
 						h('div', { className: 'card' }, [
 							h('div', { style: { padding: '8px 0px', textAlign: 'end' } }, [
-								h(
-									'button',
-									{
-										className: 'base-style-button-secondary',
-										style: { marginRight: '12px' },
-										innerText: '🗑️清空记录'
-									},
-									(btn) => {
-										btn.onclick = () => {
-											latestRequestList = [];
-											persistRequestList();
-											render(latestRequestList);
-										};
+								createIconButton('trash', '清空记录', {
+									onClick: () => {
+										latestRequestList = [];
+										persistRequestList();
+										render(latestRequestList);
 									}
-								),
-								h('button', { className: 'base-style-button', innerText: '🔍执行搜索' }, (btn) => {
-									btn.onclick = () => {
+								}),
+								h('span', { style: { display: 'inline-block', width: '8px' } }),
+								createIconButton('search', '执行搜索', {
+									variant: 'primary',
+									onClick: () => {
 										const source = latestRequestList ?? [];
 										if (
 											this.cfg.methodFilter === 'none' &&
@@ -1169,7 +1165,7 @@ export const BackgroundProject = Project.create({
 												});
 											render(list);
 										}
-									};
+									}
 								})
 							]),
 							h(
@@ -1368,7 +1364,7 @@ export const BackgroundProject = Project.create({
 			}
 		}),
 		environmentDetect: new Script({
-			name: '🤖 环境检测',
+			name: '环境检测',
 			matches: [['所有页面', /.*/]],
 			hideInPanel: true,
 			oncomplete() {
@@ -1391,7 +1387,7 @@ export const BackgroundProject = Project.create({
 					if (!messageElement?.isConnected) {
 						messageElement = $message.warn({
 							content:
-								'⚠️检测到浏览器最小化/切屏，脚本可能无法正常运行，请保持网课页面在前台！（如果您正在全屏游戏中可以忽略此警告）',
+								'检测到浏览器最小化/切屏，脚本可能无法正常运行，请保持网课页面在前台！（如果您正在全屏游戏中可以忽略此警告）',
 							duration: 0
 						});
 					}
@@ -1410,20 +1406,26 @@ export const BackgroundProject = Project.create({
 			}
 		}),
 		menus: new Script({
-			name: '📁 菜单管理',
+			name: '菜单管理',
 			hideInPanel: true,
 			matches: [['所有页面', /.*/]],
 			async onactive() {
-				// 注册快捷菜单
-				await $menu('🏠', { scriptPanelLink: CommonProject.scripts.guide });
-				await $menu('🔎', { scriptPanelLink: CommonProject.scripts.workResults });
-				await $menu('📄', { scriptPanelLink: BackgroundProject.scripts.console });
-				await $menu('⚙️', { scriptPanelLink: CommonProject.scripts.settings });
+				const addSvgMenu = async (icon: IconName, script: Script, label?: string) => {
+					const btn = await $menu('', { scriptPanelLink: script });
+					if (btn) {
+						btn.replaceChildren(createIcon(icon, 14), ...(label ? [h('span', label)] : []));
+					}
+				};
+				// 注册快捷菜单（统一使用 SVG 图标）
+				await addSvgMenu('home', CommonProject.scripts.guide);
+				await addSvgMenu('search', CommonProject.scripts.workResults);
+				await addSvgMenu('fileText', BackgroundProject.scripts.console);
+				await addSvgMenu('settings', CommonProject.scripts.settings);
 
 				const currentStudyScript = CommonProject.scripts.settings.methods.getCurrentMainScript();
 				if (currentStudyScript) {
 					// 注册当前学习脚本的快捷菜单
-					await $menu(currentStudyScript.name || '🖥️', { scriptPanelLink: currentStudyScript });
+					await addSvgMenu('monitor', currentStudyScript, currentStudyScript.name || undefined);
 					// 置顶面板
 					BackgroundProject.scripts.render.methods.pin(currentStudyScript);
 				}

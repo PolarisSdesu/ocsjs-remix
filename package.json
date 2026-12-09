@@ -1,6 +1,6 @@
 {
 	"name": "ocsjs-remix",
-	"version": "1.0.0",
+	"version": "1.1.0",
 	"description": "ocsjs-remix - 基于上游 ocsjs 裁剪的精简版，仅保留超星(学习通)平台",
 	"types": "./lib/src/core/index.d.ts",
 	"main": "./lib/src/core/index.js",

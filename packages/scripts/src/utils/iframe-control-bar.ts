@@ -1,6 +1,7 @@
-import { $elements, $ui, $message, MessageElement, CommonEventEmitter, cors, h } from 'easy-us';
+import { $elements, $message, MessageElement, CommonEventEmitter, cors, h } from 'easy-us';
 import { WorkerEvents } from '@ocsjs/core';
 import { logoSvg } from './ui';
+import { createIcon, createIconButton } from './icons';
 
 /**
  * 子 iframe 操控指令事件名（顶层操控条按钮 → 子帧执行）。
@@ -16,21 +17,26 @@ export type IframeControlAction = 'stop' | 'continuate' | 'reload';
  * defineTopFunction 的函数体在顶层执行，捕获的是顶层模块变量）
  */
 let controlBar: HTMLElement | undefined;
-let pauseBtn: HTMLInputElement | undefined;
-let reloadBtn: HTMLInputElement | undefined;
+let pauseBtn: HTMLButtonElement | undefined;
+let reloadBtn: HTMLButtonElement | undefined;
 
 /** 构建操控条（在顶层窗口执行，$elements.root 内共享脚本样式表，可直接使用 base-style-button 等样式） */
 function buildControlBar(): HTMLElement {
-	pauseBtn = $ui.button('⏸暂停', { style: { padding: '0px 8px', fontSize: '12px', lineHeight: '20px' } });
-	reloadBtn = $ui.button('🔃重新答题', { style: { padding: '0px 8px', fontSize: '12px', lineHeight: '20px' } });
-
-	pauseBtn.onclick = () => {
-		// 按钮状态由子帧执行指令后回同步（render），此处仅发送指令
-		cors.emit(IFRAME_CONTROL_EVENT, [pauseBtn?.dataset.paused === 'true' ? 'continuate' : 'stop']);
-	};
-	reloadBtn.onclick = () => {
-		cors.emit(IFRAME_CONTROL_EVENT, ['reload']);
-	};
+	pauseBtn = createIconButton('pause', '暂停', {
+		variant: 'primary',
+		size: 13,
+		onClick: () => {
+			// 按钮状态由子帧执行指令后回同步（render），此处仅发送指令
+			cors.emit(IFRAME_CONTROL_EVENT, [pauseBtn?.dataset.paused === 'true' ? 'continuate' : 'stop']);
+		}
+	});
+	reloadBtn = createIconButton('refresh', '重新答题', {
+		variant: 'secondary',
+		size: 13,
+		onClick: () => {
+			cors.emit(IFRAME_CONTROL_EVENT, ['reload']);
+		}
+	});
 
 	// OCS 图标：标识该面板属于脚本，悬浮显示简介与功能说明。
 	// 使用 CSS-only 悬浮提示（样式随操控条注入 shadow root）：
@@ -38,13 +44,13 @@ function buildControlBar(): HTMLElement {
 	const icon = h('span', { className: 'ocs-iframe-bar-tip' }, [
 		h('span', {
 			innerHTML: logoSvg,
-			style: { display: 'inline-flex', alignItems: 'center' }
+			style: { display: 'inline-flex', alignItems: 'center', color: '#2b67ff' }
 		}),
 		h('div', { className: 'tip-content' }, [
-			h('div', { style: { fontWeight: 'bold', marginBottom: '4px' } }, 'OCS 答题操作面板'),
-			h('div', '当前页面由 OCS 网课助手自动答题中，可进行以下操作：'),
-			h('div', '⏸暂停/▶️继续：暂停或恢复自动答题'),
-			h('div', '🔃重新答题：刷新页面，重新开始自动答题')
+			h('div', { style: { fontWeight: '600', color: '#111827', marginBottom: '4px' } }, '答题操作面板'),
+			h('div', '当前页面由脚本自动答题中，可进行以下操作：'),
+			h('div', '暂停 / 继续：暂停或恢复自动答题'),
+			h('div', '重新答题：刷新页面，重新开始自动答题')
 		])
 	]);
 
@@ -53,25 +59,26 @@ function buildControlBar(): HTMLElement {
 		{
 			style: {
 				position: 'fixed',
-				top: '24px',
+				top: '20px',
 				left: '50%',
 				transform: 'translateX(-50%)',
 				zIndex: '999999',
 				display: 'inline-flex',
 				alignItems: 'center',
 				gap: '8px',
-				padding: '4px 10px',
-				background: '#fff',
-				border: '1px solid #e5e5e5',
-				borderRadius: '8px',
-				boxShadow: '0 2px 10px rgba(0,0,0,0.15)'
+				padding: '6px 10px',
+				background: '#ffffff',
+				border: '1px solid #e5e9f0',
+				borderRadius: '12px',
+				boxShadow: '0 10px 28px -6px rgba(15, 23, 42, 0.16), 0 2px 6px -1px rgba(15, 23, 42, 0.06)'
 			}
 		},
 		[
 			h('style', {
 				textContent: [
 					'.ocs-iframe-bar-tip{position:relative;display:inline-flex;align-items:center;flex-shrink:0;cursor:help;}',
-					'.ocs-iframe-bar-tip .tip-content{display:none;position:absolute;top:calc(100% + 8px);left:0;width:230px;padding:8px 10px;background:#303133;color:#fff;font-size:12px;line-height:1.7;border-radius:6px;box-shadow:0 2px 10px rgba(0,0,0,.2);z-index:1;}',
+					'.ocs-iframe-bar-tip svg{fill:#2b67ff;}',
+					'.ocs-iframe-bar-tip .tip-content{display:none;position:absolute;top:calc(100% + 10px);left:0;width:240px;padding:10px 12px;background:#ffffff;color:#4b5563;border:1px solid #e5e9f0;font-size:12px;line-height:1.65;border-radius:10px;box-shadow:0 12px 32px -6px rgba(15,23,42,0.16),0 2px 6px -1px rgba(15,23,42,0.06);z-index:1;}',
 					'.ocs-iframe-bar-tip:hover .tip-content{display:block;}'
 				].join('\n')
 			}),
@@ -105,7 +112,10 @@ export const IframeControlBar = {
 		}
 		if (pauseBtn) {
 			pauseBtn.dataset.paused = String(barState.paused);
-			pauseBtn.value = barState.paused ? '▶️继续' : '⏸️暂停';
+			pauseBtn.replaceChildren(
+				createIcon(barState.paused ? 'play' : 'pause', 13),
+				h('span', barState.paused ? '继续' : '暂停')
+			);
 			pauseBtn.disabled = barState.done;
 		}
 	}),

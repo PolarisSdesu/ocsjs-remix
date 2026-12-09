@@ -179,7 +179,7 @@ export function commonWork(options: {
 
 	/** 渲染面板内容（render 事件与 start() 共用，保证两处内容一致） */
 	const renderPanelBody = () => {
-		const gotoSettingsBtn = $ui.button('👉 前往设置题库配置', {
+		const gotoSettingsBtn = $ui.button('前往设置题库配置', {
 			className: 'base-style-button',
 			style: { flex: '1', padding: '4px' }
 		});
@@ -304,7 +304,7 @@ export function commonWork(options: {
  */
 export function dynamicWorkTips(worker: CommonEventEmitter<WorkerEvents>) {
 	const msg = $message.warn({
-		content: '⚠️ 正在逐题自动答题，过程中请勿手动切换题目，防止答题与搜索结果错乱。',
+		content: '正在逐题自动答题，过程中请勿手动切换题目，防止答题与搜索结果错乱。',
 		duration: 0
 	});
 	worker.once('done', () => msg?.remove());
@@ -323,9 +323,9 @@ export function createWorkerControl(options: {
 }) {
 	let stopMessage: MessageElement | undefined;
 	const paused = options.paused ?? { value: false };
-	const startBtn = $ui.button('▶️开始答题');
-	const restartBtn = $ui.button('🔃重新答题');
-	const controlBtn = $ui.button(paused.value ? '▶️继续' : '⏸暂停');
+	const startBtn = $ui.button('开始答题');
+	const restartBtn = $ui.button('重新答题');
+	const controlBtn = $ui.button(paused.value ? '继续' : '暂停');
 
 	startBtn.onclick = () => {
 		startBtn.remove();
@@ -341,7 +341,7 @@ export function createWorkerControl(options: {
 		paused.value = !paused.value;
 		const worker = options.workerProvider();
 		worker?.emit?.(paused.value ? 'stop' : 'continuate');
-		controlBtn.value = paused.value ? '▶️继续' : '⏸️暂停';
+		controlBtn.value = paused.value ? '继续' : '暂停';
 		if (paused.value) {
 			stopMessage = $message.warn({ duration: 0, content: '暂停中...' });
 		} else {
@@ -588,7 +588,7 @@ export function notifyDeepSeekBridgeIfMissing(answererWrappers: AnswererWrapper[
 		}) as HTMLAnchorElement;
 		link.style.color = '#4a9eff';
 		$modal.alert({
-			title: '⚠️ DeepSeek 网页答题未就绪',
+			title: 'DeepSeek 网页答题未就绪',
 			content: h('div', [
 				h('div', { innerText: '当前已启用 DeepSeek AI 网页答题，但未检测到 DeepSeek 页面。请先：' }),
 				h('div', ['1. 在新标签页打开并登录 ', link]),
