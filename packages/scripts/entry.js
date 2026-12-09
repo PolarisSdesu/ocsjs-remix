@@ -65,7 +65,6 @@ const infos = GM_info;
 			styles: [STYLE],
 			defaultPanelName: CommonProject.scripts.guide.namespace,
 			title: `${logoSvg} OCS <span style="font-size: 12px; color: #969696;">v${infos.script.version}</span>`
-		},
-		updatePage: 'https://docs.ocsjs.com/docs/update'
+		}
 	});
 })();

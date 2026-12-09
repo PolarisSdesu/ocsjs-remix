@@ -1,8 +1,6 @@
 import debounce from 'lodash/debounce';
 import { RemotePlaywright, request } from '@ocsjs/core';
 import type { SearchInformation, SimplifyWorkResult } from '@ocsjs/core';
-import { markdown } from '../utils/markdown';
-import { parseJsonc } from '../utils/json';
 import { fetchNotices, matchNotices, showNotices } from '../utils/notice';
 import {
 	$ui,
@@ -18,8 +16,6 @@ import {
 	MessageElement,
 	$menu
 } from 'easy-us';
-import semver_gt from 'semver/functions/gt';
-import semver_valid from 'semver/functions/valid';
 import md5 from 'md5';
 import { CommonProject } from './common';
 import { CXProject, definedProjects } from '..';
@@ -903,175 +899,6 @@ export const BackgroundProject = Project.create({
 				}
 			}
 		}),
-		update: new Script({
-			name: '📥 更新模块',
-			matches: [['所有页面', /.*/]],
-			namespace: 'background.update',
-			configs: {
-				notes: {
-					defaultValue: $ui.notes([
-						'检测到版本发布后会显示更新提示',
-						['稳定版本不一定是最新版', '通常管理员会在测试完善后才更新稳定版本']
-					]).outerHTML
-				},
-				autoNotify: {
-					defaultValue: true,
-					label: '开启更新通知',
-					attrs: { type: 'checkbox', title: '当有最新的版本时自动弹窗通知，默认开启' }
-				},
-				notToday: {
-					defaultValue: -1
-				},
-				ignoreVersions: {
-					defaultValue: [] as string[]
-				}
-			},
-			methods() {
-				return {
-					getLastVersion: async () => {
-						// 按文本拉取并手动解析：线上文件允许写注释（JSONC 风格），需先剥离注释再 JSON.parse
-						const text = await request('https://cdn.ocsjs.com/ocs-version.json?t=' + Date.now(), {
-							method: 'get',
-							type: 'GM_xmlhttpRequest',
-							responseType: 'text'
-						});
-						return parseJsonc(text) as { 'last-version': string; resource: Record<string, string>; notes: string[] };
-					},
-					/**
-					 * 查看更新日志
-					 */
-					showChangelog: async () => {
-						const changelog = h('div', {
-							className: 'markdown card',
-							innerHTML: '加载中...',
-							style: { maxWidth: '600px' }
-						});
-						$modal.simple({
-							width: 600,
-							content: h('div', [
-								h('div', { className: 'notes card' }, [
-									$ui.notes(['此页面实时更新，遇到问题可以查看最新版本是否修复。'])
-								]),
-								changelog
-							])
-						});
-						const md = await request('https://cdn.ocsjs.com/articles/ocs/changelog.md?t=' + Date.now(), {
-							type: 'GM_xmlhttpRequest',
-							responseType: 'text',
-							method: 'get'
-						});
-						changelog.innerHTML = markdown(md);
-					}
-				};
-			},
-			async onrender({ panel }) {
-				const version = await this.methods.getLastVersion();
-				const infos = $gm.getInfos();
-
-				console.log('versions', {
-					notToday: this.cfg.notToday,
-					ignoreVersions: this.cfg.ignoreVersions,
-					version: version
-				});
-
-				if (!infos) {
-					return;
-				}
-
-				const changeLog = h('button', { className: 'base-style-button-secondary' }, '📄查看更新日志');
-				changeLog.onclick = () => this.methods.showChangelog();
-
-				// 软件环境下重启自动更新
-				if (BackgroundProject.scripts.appConfigSync.methods.isInAppEnvironment()) {
-					panel.body.replaceChildren(
-						h('div', { className: 'card' }, [
-							h('hr'),
-							h('div', 'ℹ️ 当前处于桌面版环境，重启浏览器可自动更新至最新版'),
-							h('hr'),
-							changeLog
-						])
-					);
-				} else {
-					const updatePage = this.startConfig?.updatePage || '';
-					panel.body.replaceChildren(
-						h('div', { className: 'card' }, [
-							h('hr'),
-							h('div', '当前版本：' + infos.script.version),
-							h('div', ['更新链接：', h('a', { target: '_blank', href: updatePage }, [updatePage || '无'])]),
-							h('div', '脚本管理器：' + infos.scriptHandler),
-							h('hr'),
-							changeLog
-						])
-					);
-				}
-			},
-			oncomplete() {
-				if (this.cfg.autoNotify && $.isInTopWindow()) {
-					if (this.cfg.notToday === -1 || this.cfg.notToday !== new Date().getDate()) {
-						const infos = $gm.getInfos();
-						if (infos) {
-							// 版本表达式验证
-							if (!!semver_valid(infos.script.version) === false) {
-								$message.error(`当前版本号 (${infos.script.version}) 不符合semver版本书写规范，请重新修改版本。`);
-								return;
-							}
-
-							// 避免阻挡用户操作，这里等页面运行一段时间后再进行更新提示
-							setTimeout(async () => {
-								const version = await this.methods.getLastVersion();
-								const last = version['last-version'];
-
-								if (
-									// 跳过主动忽略的版本
-									this.cfg.ignoreVersions.includes(last) === false &&
-									// 版本比较
-									semver_gt(last, infos.script.version)
-								) {
-									const updatePage = this.startConfig?.updatePage || '';
-									// 弹窗接入全局队列（$modalq）：等待其他弹窗关闭后再展示，最长展示 30 秒防止阻塞队列
-									const handle = $modalq.confirm(
-										{
-											maskCloseable: false,
-											width: 600,
-											content: $ui.notes([`检测到新版本发布 ${last} ：`, [...(version.notes || [])]]),
-											footer: h('div', [
-												h('button', { className: 'base-style-button-secondary', innerText: '跳过此版本' }, (btn) => {
-													btn.onclick = () => {
-														this.cfg.ignoreVersions = [...this.cfg.ignoreVersions, last];
-														handle.close();
-													};
-												}),
-												h('button', { className: 'base-style-button-secondary', innerText: '今日不再提示' }, (btn) => {
-													btn.onclick = () => {
-														this.cfg.notToday = new Date().getDate();
-														handle.close();
-													};
-												}),
-												h(
-													'button',
-													{ className: 'base-style-button', style: { marginLeft: '4px' }, innerText: '前往更新' },
-													(btn) => {
-														btn.onclick = () => {
-															if (updatePage) {
-																window.open(updatePage, '_blank');
-																handle.close();
-															} else {
-																$message.error({ content: '无法前往更新页面，更新链接为空' });
-															}
-														};
-													}
-												)
-											])
-										},
-										{ id: 'update-notify', priority: 1, maxDuration: 30 }
-									);
-								}
-							}, 5 * 1000);
-						}
-					}
-				}
-			}
-		}),
 		notice: new Script({
 			name: '📢 通知系统',
 			matches: [['所有页面', /.*/]],
@@ -1093,7 +920,7 @@ export const BackgroundProject = Project.create({
 				if (!this.cfg.enable || !$.isInTopWindow()) {
 					return;
 				}
-				// 延迟弹窗不阻挡用户操作（与 background.update 同模式）
+				// 延迟弹窗不阻挡用户操作
 				setTimeout(async () => {
 					const notices = await fetchNotices();
 					if (!notices) {

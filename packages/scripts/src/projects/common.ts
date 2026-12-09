@@ -2095,9 +2095,6 @@ const createGuide = () => {
 	const contactUs = h('button', { className: 'base-style-button-secondary' }, '🗨️交流群');
 	contactUs.onclick = () => window.open('https://docs.ocsjs.com/docs/about#交流方式', '_blank');
 
-	const changeLog = h('button', { className: 'base-style-button-secondary' }, '📄更新日志');
-	changeLog.onclick = () => BackgroundProject.scripts.update.methods.showChangelog();
-
 	const closeGuide = h('button', { className: 'base-style-button-secondary' }, '📄如何关闭脚本？');
 	closeGuide.onclick = () =>
 		window.open('https://docs.ocsjs.com/docs/script#%E5%85%B3%E9%97%AD%E8%84%9A%E6%9C%AC%E6%95%99%E7%A8%8B', '_blank');
@@ -2125,7 +2122,6 @@ const createGuide = () => {
 			h('div', { style: { marginBottom: '8px', fontWeight: 'bold' } }, '🌐快捷访问：'),
 			gotoHome,
 			contactUs,
-			changeLog,
 			closeGuide
 		])
 	]);
