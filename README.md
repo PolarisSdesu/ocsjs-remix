@@ -4,7 +4,7 @@
 <img src="docs/logo.png" width=124 height=124  >
 </div>
 
-# ocsjs-Remix
+# ocsjs-remix
 
 > ocsjs-remix：基于上游 [OCS 网课助手](https://github.com/ocsjs/ocsjs) 裁剪的精简版，**仅保留超星（学习通）平台**，并接入 **DeepSeek AI 网页答题**
 
