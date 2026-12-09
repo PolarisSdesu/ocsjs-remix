@@ -579,35 +579,56 @@ const bridgeStatus = {
 let statusWindow: HTMLDivElement | null = null;
 let statusBody: HTMLDivElement | null = null;
 
-/** 状态窗口样式（内联，避免依赖 easy-us/样式资源——该页面不启动 OCS 面板；保持现代白色主题） */
-const STATUS_WINDOW_STYLE: Partial<CSSStyleDeclaration> = {
-	position: 'fixed',
-	right: '16px',
-	bottom: '16px',
-	width: '248px',
-	padding: '10px 14px',
-	background: '#ffffff',
-	color: '#111827',
-	border: '1px solid #e5e9f0',
-	font: "12px/1.6 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif",
-	borderRadius: '12px',
-	boxShadow: '0 12px 32px -8px rgba(15, 23, 42, 0.16), 0 2px 6px -1px rgba(15, 23, 42, 0.06)',
-	zIndex: '2147483647',
-	userSelect: 'none',
-	pointerEvents: 'auto'
-};
+/** 状态窗口样式（内联，避免依赖 easy-us/样式资源——该页面不启动 OCS 面板；黑白 + 蓝强调，自动跟随深色模式） */
+function getStatusWindowColors() {
+	const dark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+	return dark
+		? {
+				bg: '#0a0a0a',
+				ink: '#fafafa',
+				ink2: '#a3a3a3',
+				line: '#262626',
+				accent: '#3b82f6',
+				shadow: '0 12px 32px -8px rgba(0, 0, 0, 0.75), 0 2px 6px -1px rgba(0, 0, 0, 0.5)'
+		  }
+		: {
+				bg: '#ffffff',
+				ink: '#0a0a0a',
+				ink2: '#404040',
+				line: '#e5e5e5',
+				accent: '#2b67ff',
+				shadow: '0 12px 32px -8px rgba(0, 0, 0, 0.16), 0 2px 6px -1px rgba(0, 0, 0, 0.06)'
+		  };
+}
 
 function createStatusWindow(): void {
 	if (statusWindow || !document.body) return;
+	const c = getStatusWindowColors();
 	const win = document.createElement('div');
-	Object.assign(win.style, STATUS_WINDOW_STYLE);
+	Object.assign(win.style, {
+		position: 'fixed',
+		right: '16px',
+		bottom: '16px',
+		width: '248px',
+		padding: '10px 14px',
+		background: c.bg,
+		color: c.ink,
+		border: `1px solid ${c.line}`,
+		font: "12px/1.6 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif",
+		borderRadius: '12px',
+		boxShadow: c.shadow,
+		zIndex: '2147483647',
+		userSelect: 'none',
+		pointerEvents: 'auto'
+	});
 
 	const header = document.createElement('div');
 	header.style.cssText =
-		'display:flex;align-items:center;gap:7px;font-weight:600;color:#111827;margin-bottom:6px;cursor:pointer;';
+		`display:flex;align-items:center;gap:7px;font-weight:600;` + `color:${c.ink};margin-bottom:6px;cursor:pointer;`;
 	const dot = document.createElement('span');
 	dot.style.cssText =
-		'width:8px;height:8px;border-radius:50%;background:#16a34a;box-shadow:0 0 0 3px rgba(22,163,74,0.16);flex-shrink:0;';
+		`width:8px;height:8px;border-radius:50%;background:${c.accent};` +
+		`box-shadow:0 0 0 3px rgba(43,103,255,0.18);flex-shrink:0;`;
 	const title = document.createElement('span');
 	title.textContent = 'ocsjs-remix DeepSeek 桥接';
 	header.append(dot, title);
@@ -618,7 +639,7 @@ function createStatusWindow(): void {
 	};
 
 	const body = document.createElement('div');
-	body.style.cssText = 'color:#4b5563;';
+	body.style.cssText = `color:${c.ink2};`;
 	win.append(header, body);
 	document.body.appendChild(win);
 	statusWindow = win;
@@ -628,12 +649,13 @@ function createStatusWindow(): void {
 
 function renderStatusWindow(): void {
 	if (!statusBody) return;
+	const c = getStatusWindowColors();
 	const secs = bridgeStatus.lastMs ? (bridgeStatus.lastMs / 1000).toFixed(1) : '-';
 	statusBody.replaceChildren(
 		hStatusLine(`队列: ${bridgeStatus.queued} 批 · 已完成: ${bridgeStatus.batchesDone} 批`),
 		hStatusLine(`状态: ${bridgeStatus.current}`),
 		hStatusLine(`最近批次耗时: ${secs}s`),
-		bridgeStatus.error ? hStatusLine(`异常: ${bridgeStatus.error}`, '#dc2626') : hStatusLine('')
+		bridgeStatus.error ? hStatusLine(`异常: ${bridgeStatus.error}`, c.ink) : hStatusLine('')
 	);
 }
 

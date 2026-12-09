@@ -44,10 +44,10 @@ function buildControlBar(): HTMLElement {
 	const icon = h('span', { className: 'ocs-iframe-bar-tip' }, [
 		h('span', {
 			innerHTML: logoSvg,
-			style: { display: 'inline-flex', alignItems: 'center', color: '#2b67ff' }
+			style: { display: 'inline-flex', alignItems: 'center', color: 'var(--ocs-primary, #2b67ff)' }
 		}),
 		h('div', { className: 'tip-content' }, [
-			h('div', { style: { fontWeight: '600', color: '#111827', marginBottom: '4px' } }, '答题操作面板'),
+			h('div', { style: { fontWeight: '600', color: 'var(--ocs-ink, #0a0a0a)', marginBottom: '4px' } }, '答题操作面板'),
 			h('div', '当前页面由脚本自动答题中，可进行以下操作：'),
 			h('div', '暂停 / 继续：暂停或恢复自动答题'),
 			h('div', '重新答题：刷新页面，重新开始自动答题')
@@ -67,18 +67,18 @@ function buildControlBar(): HTMLElement {
 				alignItems: 'center',
 				gap: '8px',
 				padding: '6px 10px',
-				background: '#ffffff',
-				border: '1px solid #e5e9f0',
+				background: 'var(--ocs-bg, #ffffff)',
+				border: '1px solid var(--ocs-line, #e5e5e5)',
 				borderRadius: '12px',
-				boxShadow: '0 10px 28px -6px rgba(15, 23, 42, 0.16), 0 2px 6px -1px rgba(15, 23, 42, 0.06)'
+				boxShadow: 'var(--ocs-shadow-md, 0 8px 24px -6px rgba(0, 0, 0, 0.14))'
 			}
 		},
 		[
 			h('style', {
 				textContent: [
 					'.ocs-iframe-bar-tip{position:relative;display:inline-flex;align-items:center;flex-shrink:0;cursor:help;}',
-					'.ocs-iframe-bar-tip svg{fill:#2b67ff;}',
-					'.ocs-iframe-bar-tip .tip-content{display:none;position:absolute;top:calc(100% + 10px);left:0;width:240px;padding:10px 12px;background:#ffffff;color:#4b5563;border:1px solid #e5e9f0;font-size:12px;line-height:1.65;border-radius:10px;box-shadow:0 12px 32px -6px rgba(15,23,42,0.16),0 2px 6px -1px rgba(15,23,42,0.06);z-index:1;}',
+					'.ocs-iframe-bar-tip svg{fill:var(--ocs-primary,#2b67ff);}',
+					'.ocs-iframe-bar-tip .tip-content{display:none;position:absolute;top:calc(100% + 10px);left:0;width:240px;padding:10px 12px;background:var(--ocs-bg,#ffffff);color:var(--ocs-ink-2,#404040);border:1px solid var(--ocs-line,#e5e5e5);font-size:12px;line-height:1.65;border-radius:10px;box-shadow:var(--ocs-shadow-md,0 8px 24px -6px rgba(0,0,0,0.14));z-index:1;}',
 					'.ocs-iframe-bar-tip:hover .tip-content{display:block;}'
 				].join('\n')
 			}),

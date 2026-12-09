@@ -25,6 +25,8 @@ import { $render } from '../utils/render';
 import { $modalq } from '../utils/modal-queue';
 import { createIcon, createIconButton } from '../utils/icons';
 import type { IconName } from '../utils/icons';
+import { applyTheme, isDarkTheme } from '../utils/theme';
+import type { ThemeMode } from '../utils/theme';
 
 const state = {
 	app: {
@@ -1428,6 +1430,51 @@ export const BackgroundProject = Project.create({
 					await addSvgMenu('monitor', currentStudyScript, currentStudyScript.name || undefined);
 					// 置顶面板
 					BackgroundProject.scripts.render.methods.pin(currentStudyScript);
+				}
+
+				// 应用外观主题，并在快捷工具栏右侧挂载浅色/深色一键切换按钮
+				const initTheme = (CommonProject.scripts.settings.cfg.theme || 'auto') as ThemeMode;
+				applyTheme(initTheme);
+
+				const extraMenuBar = CommonProject.scripts.guide.header?.querySelector('.extra-menu-bar') as
+					| HTMLElement
+					| null
+					| undefined;
+				const bar =
+					extraMenuBar ||
+					(BackgroundProject.scripts.render.panel?.parentElement?.parentElement?.querySelector(
+						'.extra-menu-bar'
+					) as HTMLElement | null);
+				const mountThemeToggle = (container: HTMLElement | null) => {
+					if (!container || container.querySelector('.ocs-theme-toggle')) return;
+					const toggleBtn = $ui.tooltip(h('button', { className: 'ocs-theme-toggle', title: '切换浅色 / 深色模式' }));
+					const syncIcon = (mode: ThemeMode) => {
+						const dark = isDarkTheme(mode);
+						toggleBtn.replaceChildren(createIcon(dark ? 'sun' : 'moon', 14));
+						toggleBtn.setAttribute('data-title', dark ? '切换到浅色模式' : '切换到深色模式');
+					};
+					syncIcon(initTheme);
+					toggleBtn.onclick = () => {
+						const current = (CommonProject.scripts.settings.cfg.theme || 'auto') as ThemeMode;
+						const next: ThemeMode = isDarkTheme(current) ? 'light' : 'dark';
+						CommonProject.scripts.settings.cfg.theme = next;
+						applyTheme(next);
+						syncIcon(next);
+					};
+					CommonProject.scripts.settings.onConfigChange('theme', (val) => {
+						const mode = (val || 'auto') as ThemeMode;
+						applyTheme(mode);
+						syncIcon(mode);
+					});
+					container.append(toggleBtn);
+				};
+				if (bar) {
+					mountThemeToggle(bar);
+				} else {
+					const firstMenuBtn = await $menu('', { scriptPanelLink: CommonProject.scripts.guide });
+					const menuBar = firstMenuBtn?.parentElement || null;
+					firstMenuBtn?.remove();
+					mountThemeToggle(menuBar);
 				}
 			}
 		})

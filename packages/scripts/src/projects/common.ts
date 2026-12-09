@@ -58,6 +58,8 @@ import {
 	createConfigResetBtn
 } from '../utils/ui';
 import { createIcon, createIconButton } from '../utils/icons';
+import { applyTheme } from '../utils/theme';
+import type { ThemeMode } from '../utils/theme';
 
 const TAB_WORK_RESULTS_KEY = 'common.work-results.results';
 
@@ -1194,8 +1196,25 @@ export const CommonProject = Project.create({
 					},
 					suffixSlot: (_, el) => createConfigResetBtn(el)
 				},
-				notification: {
+				theme: {
 					separator: '其他',
+					label: '外观主题',
+					tag: 'select',
+					defaultValue: 'auto' as ThemeMode,
+					options: [
+						['auto', '跟随系统'],
+						['light', '浅色模式'],
+						['dark', '深色模式']
+					],
+					attrs: {
+						style: { width: '180px' },
+						title: '切换浅色/深色黑白主题（也可在快捷工具栏右侧一键切换）'
+					},
+					onload() {
+						applyTheme(CommonProject.scripts.settings.cfg.theme);
+					}
+				},
+				notification: {
 					label: '系统通知',
 					attrs: {
 						style: { width: '180px' },
