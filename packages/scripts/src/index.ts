@@ -1,4 +1,4 @@
-import { Project, $ui } from 'easy-us';
+import { Project, $ui, $store } from 'easy-us';
 import { CXProject } from './projects/cx';
 import { BackgroundProject } from './projects/background';
 import { CommonProject } from './projects/common';
@@ -45,4 +45,21 @@ export type { DeepSeekTask, DeepSeekResult } from './utils/deepseek-answerer';
  */
 export function definedProjects(): Project[] {
 	return [CXProject, CommonProject, BackgroundProject];
+}
+
+/**
+ * 让所有脚本面板的提示区默认折叠。
+ * easy-us 内部默认展开，这里仅在用户从未手动切换过时写入 false，
+ * 已经保存过展开偏好的用户不受影响。
+ */
+export function collapseNotesByDefault() {
+	const storedKeys = new Set($store.list());
+	for (const project of definedProjects()) {
+		for (const script of Object.values(project.scripts)) {
+			const key = `_notes_expanded_${script.fullName()}`;
+			if (!storedKeys.has(key)) {
+				$store.set(key, false);
+			}
+		}
+	}
 }

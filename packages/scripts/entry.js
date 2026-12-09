@@ -37,8 +37,6 @@ if (
 // 	issuer: 'https://tk.enncy.cn'
 // });
 
-const infos = GM_info;
-
 (function () {
 	'use strict';
 
@@ -53,8 +51,9 @@ const infos = GM_info;
 		return;
 	}
 
-	const { start, definedProjects, CommonProject, RenderScript, logoSvg } = OCS;
+	const { start, definedProjects, CommonProject, RenderScript, collapseNotesByDefault } = OCS;
 	const projects = definedProjects();
+	collapseNotesByDefault();
 
 	// 运行脚本
 	start({
@@ -64,7 +63,7 @@ const infos = GM_info;
 			renderScript: RenderScript,
 			styles: [STYLE],
 			defaultPanelName: CommonProject.scripts.guide.namespace,
-			title: `${logoSvg} OCS <span style="font-size: 12px; color: #969696;">v${infos.script.version}</span>`
+			title: 'ocsjs-remix'
 		}
 	});
 })();
