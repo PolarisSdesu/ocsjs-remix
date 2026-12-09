@@ -114,7 +114,7 @@ function createOptions(ocs, cssPath = CSS_PATH) {
 			gap: '\t'.repeat(4)
 		},
 		metadata: {
-			name: 'OCS Remix 网课助手（超星版）',
+			name: 'OCS Remix 网课助手',
 			version: version,
 			description: [
 				'ocsjs-remix：基于上游 OCS(online-course-script) 网课助手裁剪的精简版，仅保留超星（学习通）平台，',
